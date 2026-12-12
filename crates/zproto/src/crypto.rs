@@ -83,7 +83,7 @@ fn b64_decode(s: &str) -> Result<Vec<u8>> {
 }
 
 /// Giá trị → chuỗi theo `String(value)` của JavaScript (dùng khi ký).
-fn js_to_string(v: &Value) -> String {
+pub(crate) fn js_to_string(v: &Value) -> String {
     match v {
         Value::String(s) => s.clone(),
         Value::Null => "null".into(),

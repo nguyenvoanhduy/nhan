@@ -19,6 +19,9 @@ Kế hoạch & checklist: `PLAN.md` — luôn làm mục chưa tick đầu tiên
 - Kiểm chứng UI web: `cd e2e; node screenshot.mjs http://localhost:8081 <tên>` → xem `e2e/screenshots/<tên>.png`.
 - Kiểm chứng app desktop: `cd crates/app; dx build --platform desktop` rồi `powershell -File e2e\desktop-shot.ps1 <tên>`
   (dùng PrintWindow, chỉ chụp cửa sổ Nhắn — KHÔNG dùng chụp vùng màn hình vì sẽ dính cửa sổ khác của người dùng).
+- Live (tài khoản phụ): `cargo run -p zproto --example live -- login` (mở ảnh QR, lưu phiên mã hoá ở
+  `%LOCALAPPDATA%\Nhan\dev`, khoá trong keyring) → `-- check` / `cargo test -p zproto --test live -- --ignored` / `-- logout`.
+- Ổ C ít chỗ: `dx build` có thể tự cài `nightly-x86_64-pc-windows-gnu` (~1,6 GB) — kiểm `rustup toolchain list`, gỡ nếu có.
 - Sinh lại test vector: `cd tools/vectors; npm install --ignore-scripts; node gen.mjs`.
 - Logo/icon: `cd tools/brand; node build.mjs`.
 

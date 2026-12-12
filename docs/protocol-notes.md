@@ -36,7 +36,7 @@ Trạng thái phiên (zca-js `ContextSession`):
 | `secretKey` | `loginInfo.zpw_enk` (chuỗi **base64**) | Khoá AES cho mọi `params` và mọi response sau login. |
 | `uid` | `loginInfo.uid` | ID tài khoản mình. |
 | `API_TYPE` (`zpw_type`) | Mặc định **30**; tự dò từ Zalo Web | |
-| `API_VERSION` (`zpw_ver`, `client_version`) | Mặc định **695**; tự dò từ Zalo Web | |
+| `API_VERSION` (`zpw_ver`, `client_version`) | Mặc định **695**; tự dò từ Zalo Web | Live 2026-12-12 dò được **699** (type 30). |
 | `zpwServiceMap` | `loginInfo.zpw_service_map_v3` | Map `tên service → [URL gốc, ...]`. |
 | wsUrls | `loginInfo.zpw_ws` (mảng URL `wss://...`) | Cho listener. |
 | `settings` | `getServerInfo().setttings` (**3 chữ t**, lỗi chính tả của Zalo) hoặc `.settings` | Dùng `features.sharefile.*`, `features.socket.*`, `keepalive.*`. |

@@ -8,7 +8,16 @@
 //!
 //! Không phải sản phẩm của VNG/Zalo và không liên kết với VNG/Zalo.
 
+pub mod api;
+pub mod context;
 pub mod crypto;
+mod http;
+pub mod login;
+pub mod types;
+
+pub use api::Zalo;
+pub use context::{Credentials, Session};
+pub use login::{QrEvent, login_cookie, login_qr};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -20,6 +29,21 @@ pub enum Error {
     Decode(String),
     #[error("lỗi mã hoá: {0}")]
     Crypto(String),
+    #[error("lỗi mạng: {0}")]
+    Http(String),
+    #[error("đăng nhập thất bại: {0}")]
+    Login(String),
+    #[error("mã QR đã hết hạn")]
+    QrExpired,
+    #[error("đăng nhập bị từ chối trên điện thoại")]
+    QrDeclined,
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(e: reqwest::Error) -> Self {
+        // Bỏ URL khỏi thông báo: query có thể chứa tham số đăng nhập.
+        Error::Http(e.without_url().to_string())
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

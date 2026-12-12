@@ -108,16 +108,17 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 - [x] Logo + bộ icon (`assets/brand/`)
 - [x] VS Build Tools 2026 + `rustup default stable-x86_64-pc-windows-msvc` (đã gỡ toolchain GNU); `cargo check --workspace` native xanh; app desktop biên dịch được
 - [x] `docs/protocol-notes.md` (tóm tắt giao thức zca-js @ `7d514b9`, v2.4.0)
-- [ ] `git init`, `.gitignore`, `cargo deny` cấu hình chặn GPL/AGPL
+- [x] `git init`, `.gitignore`, `.gitattributes` (LF), `deny.toml` chặn GPL/AGPL (chạy `cargo deny` ở Phase 8 / CI)
 - **DoD:** `cargo check --workspace` + `cargo check -p app --target wasm32-unknown-unknown` sạch
 
 ### Phase 1 — zproto: crypto + đăng nhập
 - [x] `tools/vectors`: script Node chạy zca-js@2.4.0, sinh `crates/zproto/tests/vectors.json` (dữ liệu giả, seed cố định)
 - [x] `crypto.rs`: sign_key, zcid, encrypt_key, ParamsEncryptor, AES login/phiên (khoá 16/24/32), decode_event_data WS (0–3, AES-GCM nonce 16) — 6/6 test vector khớp
-- [ ] `context.rs`: imei, userAgent, cookie jar, secret key, service map, zpw_ver/type
-- [ ] Đăng nhập bằng cookie (import JSON cookie) → lấy secret key + service map
-- [ ] Đăng nhập QR: tạo QR → chờ quét → chờ xác nhận → lấy cookie; callback trạng thái cho UI
-- [ ] `getOwnId`, `fetchAccountInfo`, `keepAlive`, `logout`
+- [x] `context.rs`: imei, userAgent, cookie jar (`cookie_store`, JSON gồm cả cookie phiên), secret key, service map, zpw_ver/type
+- [x] Đăng nhập bằng cookie → secret key + service map; tự dò `zpw_ver`/`zpw_type` (live 2026-12-12: 30/699). Import cookie xuất từ trình duyệt: chưa làm (không cần cho MVP)
+- [x] Đăng nhập QR: tạo QR → chờ quét (kể cả quét lần 2) → chờ xác nhận → lấy cookie; callback `QrEvent` cho UI
+- [x] `getOwnId`, `fetchAccountInfo`, `keepAlive`, `logout` (`api.rs`)
+- Live 2026-12-12: QR + cookie login + fetchAccountInfo + keepAlive OK với tài khoản phụ (`examples/live.rs`, `tests/live.rs`)
 - **DoD:** test vector xanh; test live `#[ignore]` đăng nhập QR bằng tài khoản phụ và in tên tài khoản
 
 ### Phase 2 — zproto: API dữ liệu + realtime
