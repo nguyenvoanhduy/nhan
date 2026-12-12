@@ -262,6 +262,30 @@ fn pending_then_confirm_sent_then_echo() {
 }
 
 #[test]
+fn pending_content_updated_after_upload() {
+    let s = Store::open_in_memory().unwrap();
+    let mut p = pending("local-f", "a", "cli-f", "", T0);
+    p.content = Content::File {
+        url: String::new(),
+        name: "bao cao.pdf".into(),
+        size: 10,
+    };
+    s.insert_pending(&p).unwrap();
+    let done = Content::File {
+        url: "https://f/x".into(),
+        name: "báo cáo.pdf".into(),
+        size: 10,
+    };
+    assert!(s.set_pending_content("a", "cli-f", &done).unwrap());
+    assert_eq!(s.message("local-f").unwrap().unwrap().content, done);
+    assert_eq!(s.search_messages("bao cao", 10).unwrap().len(), 1);
+    assert!(s.confirm_sent("a", "cli-f", "srv-f", None).unwrap());
+    // Đã xác nhận → không còn bản chờ để sửa.
+    assert!(!s.set_pending_content("a", "cli-f", &done).unwrap());
+    assert_eq!(s.message("srv-f").unwrap().unwrap().content, done);
+}
+
+#[test]
 fn confirm_sent_keeps_time_when_not_given() {
     let s = Store::open_in_memory().unwrap();
     s.insert_pending(&pending("l", "a", "cli", "x", T0))

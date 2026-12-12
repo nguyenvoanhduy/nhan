@@ -6,7 +6,7 @@
 //! `getGroupChatHistory` (`/api/group/history`) không port: Zalo đã gỡ endpoint, zca-js 2.4.0
 //! đánh dấu deprecated và dùng `getCloudMessage`. Lịch sử 1-1 không có API HTTP.
 //!
-//! Gửi kèm file/ảnh sẽ làm cùng phần upload (mục 7).
+//! Gửi ảnh/tệp: xem `upload.rs` (mục 7).
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -393,7 +393,31 @@ impl Zalo {
         thread_id: &str,
         kind: ThreadType,
     ) -> Result<MessageRef> {
-        let ctx = self.ctx();
+        self.send_sticker_with_client_id(
+            sticker_id,
+            cate_id,
+            sticker_type,
+            thread_id,
+            kind,
+            now_ms(),
+        )
+        .await
+    }
+
+    /// Như [`Self::send_sticker`] nhưng `clientId` (ms) do bên gọi chọn (hiện tin "đang gửi").
+    pub async fn send_sticker_with_client_id(
+        &self,
+        sticker_id: i64,
+        cate_id: i64,
+        sticker_type: i64,
+        thread_id: &str,
+        kind: ThreadType,
+        client_id: i64,
+    ) -> Result<MessageRef> {
+        let ctx = Ctx {
+            now: client_id,
+            ..self.ctx()
+        };
         let req = sticker_req(sticker_id, cate_id, sticker_type, thread_id, kind, &ctx)?;
         let data = self.exec(req).await?;
         Ok(MessageRef {
@@ -1256,7 +1280,7 @@ fn typing_req(thread_id: &str, kind: ThreadType, dest: DestType, ctx: &Ctx) -> R
 }
 
 /// `{msgId}` của sendMessage/sendSticker.
-fn parse_msg_id(data: &Value) -> Result<String> {
+pub(super) fn parse_msg_id(data: &Value) -> Result<String> {
     match data.get("msgId") {
         Some(Value::String(s)) if !s.is_empty() => Ok(s.clone()),
         Some(Value::Number(n)) => Ok(n.to_string()),

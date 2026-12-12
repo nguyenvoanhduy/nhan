@@ -1,17 +1,24 @@
 //! Client API sau đăng nhập (`docs/protocol-notes.md` mục 4 và 6).
 //!
 //! Mỗi nhóm API nằm trong một file con với `impl Zalo { ... }` riêng:
-//! `friend` (danh bạ), `group` (nhóm), `message` (tin nhắn), `misc` (sticker, ghim, tắt thông báo).
+//! `friend` (danh bạ), `group` (nhóm), `message` (tin nhắn), `misc` (sticker, ghim, tắt thông báo),
+//! `upload` (gửi ảnh/tệp).
 
 mod friend;
 mod group;
 mod message;
 mod misc;
+mod upload;
 
 pub use message::{
     CloudMessagePage, DestType, ForwardFail, ForwardPayload, ForwardReference, ForwardResult,
     ForwardSuccess, MAX_MESSAGES_PER_SEND, MessageContent, MessageRef, ReactionIcon, TextStyle,
     TextStyleKind, Urgency, client_msg_type, reaction_type,
+};
+pub use upload::{
+    AttachmentKind, FILE_DONE_TIMEOUT, FileDoneWaiters, ImageFormat, ImageInfo, PendingFile,
+    ShareFileLimits, Uploaded, UploadedFile, UploadedImage, chunk_count, chunk_range,
+    file_extension, image_info, md5_hex,
 };
 
 use reqwest::Client;

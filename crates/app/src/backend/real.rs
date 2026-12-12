@@ -25,7 +25,9 @@ use nhan_core::ratelimit::RateLimiter;
 use nhan_core::session::SessionStore;
 use nhan_core::store::{MessageCursor, Store};
 use nhan_core::{Core, QrEvent};
-use shared::model::{Conversation, Group, Mention, Message, ThreadKind, User};
+use shared::model::{
+    Conversation, Group, Mention, Message, OutgoingFile, StickerInfo, ThreadKind, User,
+};
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::AbortHandle;
@@ -472,6 +474,43 @@ impl Backend for RealBackend {
     ) -> BoxFut<'_, BResult<usize>> {
         self.run(move |core| async move {
             core.forward_text(&msg, &targets, kind)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn send_files(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        files: Vec<OutgoingFile>,
+    ) -> BoxFut<'_, BResult<Vec<Message>>> {
+        let thread_id = thread_id.to_owned();
+        self.run(move |core| async move {
+            core.send_files(&thread_id, kind, files)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn send_sticker(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        sticker: StickerInfo,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let thread_id = thread_id.to_owned();
+        self.run(move |core| async move {
+            core.send_sticker(&thread_id, kind, sticker)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn search_stickers(&self, keyword: &str) -> BoxFut<'_, BResult<Vec<StickerInfo>>> {
+        let keyword = keyword.to_owned();
+        self.run(move |core| async move {
+            core.search_stickers(&keyword)
                 .await
                 .map_err(|e| friendly(&e))
         })

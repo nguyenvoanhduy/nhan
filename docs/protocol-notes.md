@@ -431,6 +431,11 @@ Urgency: `metaData = {urgency: 1|2}` (1 quan trọng, 2 khẩn cấp). Mention c
 
 Phân loại theo phần mở rộng: `jpg|jpeg|png|webp` → **image** (cần biết `width`, `height`, `size`); `mp4` → **video**; `gif` → luồng riêng (7.4); còn lại → **others**.
 
+**Live 2026-12-12 (tài khoản phụ):** `sharefile` trả `max_file=50`, `max_size=1024 MB`, `chunk=3145728`, 14 đuôi bị chặn.
+Upload ảnh PNG 64×64 + gửi `photo_original/send` OK (không cần WebSocket). Tệp `.txt` đi đường `asyncfile`:
+`file_done` (WS cmd 601) tới sau ~1 s; `clientFileId` của tệp = `clientId` lúc upload. Dùng cùng `clientId` cho upload và gửi ảnh
+vẫn chạy (zca-js dùng hai mốc thời gian khác nhau). Ảnh nhiều chunk (> 3 MiB) chưa kiểm chứng live.
+
 ### 7.2 Upload (`uploadAttachment`)
 ```
 url_base = file[0] + "/api/" + (group ? "group/" : "message/")

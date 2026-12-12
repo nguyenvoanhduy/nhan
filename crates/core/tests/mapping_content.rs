@@ -582,3 +582,18 @@ fn group() {
     assert_eq!(grp.member_count, 2);
     assert_eq!(grp.creator_id, None);
 }
+
+#[test]
+fn sticker_detail_to_info() {
+    let d: zproto::types::misc::StickerDetail = serde_json::from_value(json!({
+        "id": 23339, "cateId": "10425", "type": 7,
+        "stickerUrl": "https://s.example.invalid/a.png",
+        "stickerWebpUrl": ""
+    }))
+    .unwrap();
+    let i = mapping::sticker_info(&d).unwrap();
+    assert_eq!((i.id, i.category_id, i.kind), (23339, 10425, 7));
+    assert_eq!(i.url.as_deref(), Some("https://s.example.invalid/a.png"));
+    let none: zproto::types::misc::StickerDetail = serde_json::from_value(json!({})).unwrap();
+    assert!(mapping::sticker_info(&none).is_none());
+}

@@ -18,14 +18,15 @@
 use serde_json::Value;
 use shared::Timestamp;
 use shared::model::{
-    Content, Group, Mention, Message, MessageId, QuotePreview, SendStatus, ThreadId, ThreadKind,
-    User, UserId,
+    Content, Group, Mention, Message, MessageId, QuotePreview, SendStatus, StickerInfo, ThreadId,
+    ThreadKind, User, UserId,
 };
 use zproto::ThreadType;
 use zproto::api::MessageRef;
 use zproto::types::event::{Event, FriendEventKind, GroupEventKind, Reaction as RawReaction};
 use zproto::types::friend::{User as ZaloUser, UserBasic};
 use zproto::types::group::GroupInfo;
+use zproto::types::misc::StickerDetail;
 use zproto::types::{Mention as RawMention, Profile, Quote, RawMessage, parse_json_string};
 
 // ================================================================ nhãn hiển thị
@@ -76,6 +77,18 @@ pub fn message_ref(m: &Message) -> MessageRef {
         msg_id: m.id.clone(),
         cli_msg_id: m.client_id.clone(),
     }
+}
+
+/// Chi tiết sticker (`getStickersDetail`) → [`StickerInfo`]. Ảnh ưu tiên WebP (có thể động),
+/// rồi PNG tĩnh. `None` nếu id/cate âm hoặc thiếu id.
+pub fn sticker_info(d: &StickerDetail) -> Option<StickerInfo> {
+    let non_empty = |s: &Option<String>| s.clone().filter(|u| !u.trim().is_empty());
+    Some(StickerInfo {
+        id: u64::try_from(d.id).ok().filter(|&id| id > 0)?,
+        category_id: u64::try_from(d.cate_id).ok()?,
+        kind: d.kind,
+        url: non_empty(&d.sticker_webp_url).or_else(|| non_empty(&d.sticker_url)),
+    })
 }
 
 /// Mili-giây Unix → thời điểm UTC. Ngoài phạm vi → `UNIX_EPOCH`.

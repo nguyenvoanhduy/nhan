@@ -402,6 +402,27 @@ impl Store {
             > 0)
     }
 
+    /// Thay nội dung tin chờ gửi `(thread_id, client_id)` (vd gắn URL sau khi tải ảnh/tệp lên).
+    /// Trả `false` nếu không còn bản chờ.
+    pub fn set_pending_content(
+        &self,
+        thread_id: &str,
+        client_id: &str,
+        content: &Content,
+    ) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        let Some((seq, _)) = pending_of(&tx, thread_id, client_id)? else {
+            return Ok(false);
+        };
+        tx.execute(
+            "UPDATE messages SET content = ?2 WHERE seq = ?1",
+            params![seq, to_json(content)?],
+        )?;
+        search::fts_set(&tx, seq, &search::searchable_text(content))?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     /// Đánh dấu thu hồi: xoá nội dung / trích dẫn / nhắc tên (tôn trọng ý người gửi), gỡ khỏi
     /// chỉ mục tìm kiếm. Trả `false` nếu không có tin.
     pub fn mark_recalled(&self, message_id: &str) -> Result<bool> {

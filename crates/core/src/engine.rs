@@ -4,16 +4,21 @@
 //!   `messages()`, `search()`... và nghe [`AppEvent`] để biết khi nào đọc lại.
 //! - Không giữ khoá Store qua `.await`.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use serde_json::{Value, json};
 use shared::model::{
-    Content, Conversation, Group, Mention, Message, Reaction, SendStatus, ThreadId, ThreadKind,
-    User,
+    Content, Conversation, Group, Mention, Message, OutgoingFile, Reaction, SendStatus,
+    StickerInfo, ThreadId, ThreadKind, User,
 };
 use time::OffsetDateTime;
 use tokio::sync::{broadcast, mpsc};
-use zproto::api::{ForwardPayload, MessageContent};
+use zproto::api::{
+    AttachmentKind, FILE_DONE_TIMEOUT, FileDoneWaiters, ForwardPayload, ImageFormat,
+    MessageContent, MessageRef, Uploaded, image_info,
+};
 use zproto::types::RawMessage;
 use zproto::types::misc::{MuteAction, MuteDuration};
 use zproto::{Event, ListenOptions, Listener, QrEvent, ThreadType, Zalo};
@@ -38,6 +43,18 @@ pub const MAX_FORWARD_TARGETS: usize = 5;
 /// Số nhóm mỗi lần gọi `getGroupInfo`.
 const GROUP_INFO_CHUNK: usize = 50;
 
+/// Số tệp tối đa mỗi lần gửi (thấp hơn `max_file` của Zalo nếu Zalo cho nhiều hơn).
+pub const MAX_FILES_PER_SEND: usize = 10;
+
+/// Số sticker tối đa mỗi lần tìm (mỗi sticker tốn một request `getStickersDetail`).
+pub const STICKER_SEARCH_LIMIT: usize = 30;
+
+/// Từ khoá dùng khi tìm sticker với từ khoá rỗng (bộ gợi ý mặc định).
+pub const DEFAULT_STICKER_KEYWORDS: &[&str] = &["haha", "yêu", "chào"];
+
+/// Số kết quả tìm sticker giữ trong bộ nhớ (theo từ khoá).
+const STICKER_CACHE_CAP: usize = 32;
+
 /// Lõi ứng dụng; nhân bản rẻ (Arc).
 #[derive(Clone)]
 pub struct Core {
@@ -53,6 +70,14 @@ struct Inner {
     own_uid: RwLock<Option<String>>,
     listener: Mutex<Option<Listener>>,
     open_thread: Mutex<Option<ThreadId>>,
+    /// Luồng gửi tệp chờ `file_done` từ listener.
+    uploads: FileDoneWaiters,
+    /// Realtime đang kết nối (cần cho gửi tệp: URL tới qua `file_done`).
+    online: AtomicBool,
+    /// `clientId` (ms) cấp gần nhất, để các tin gửi liền nhau không trùng.
+    last_client_ms: Mutex<i64>,
+    /// Kết quả tìm sticker theo từ khoá (chữ thường).
+    sticker_cache: Mutex<HashMap<String, Vec<StickerInfo>>>,
 }
 
 fn now() -> OffsetDateTime {
@@ -93,6 +118,10 @@ impl Core {
                 own_uid: RwLock::new(None),
                 listener: Mutex::new(None),
                 open_thread: Mutex::new(None),
+                uploads: FileDoneWaiters::new(),
+                online: AtomicBool::new(false),
+                last_client_ms: Mutex::new(0),
+                sticker_cache: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -139,6 +168,13 @@ impl Core {
 
     fn emit(&self, ev: AppEvent) {
         self.inner.bus.emit(ev);
+    }
+
+    /// `clientId` (ms) mới, tăng dần (không trùng khi gửi liền nhau).
+    fn next_client_ms(&self) -> i64 {
+        let mut last = lock(&self.inner.last_client_ms);
+        *last = now_ms().max(*last + 1);
+        *last
     }
 
     // ============================================================ phiên
@@ -234,6 +270,7 @@ impl Core {
     }
 
     fn stop_listener(&self) {
+        self.inner.online.store(false, Ordering::Relaxed);
         if let Some(l) = lock(&self.inner.listener).take() {
             l.stop();
         }
@@ -309,13 +346,23 @@ impl Core {
     /// Áp một event realtime vào Store và phát lên EventBus. Công khai để test bằng event giả.
     pub async fn handle_event(&self, ev: &Event) {
         match ev {
-            Event::Connected => self.emit(AppEvent::Connection(ConnectionState::Online)),
+            Event::Connected => {
+                self.inner.online.store(true, Ordering::Relaxed);
+                self.emit(AppEvent::Connection(ConnectionState::Online))
+            }
             Event::Disconnected { retry_in, .. } => {
+                self.inner.online.store(false, Ordering::Relaxed);
                 self.emit(AppEvent::Connection(ConnectionState::Offline {
                     retry_in: *retry_in,
                 }))
             }
-            Event::DuplicateConnection => self.emit(AppEvent::Connection(ConnectionState::Kicked)),
+            Event::DuplicateConnection => {
+                self.inner.online.store(false, Ordering::Relaxed);
+                self.emit(AppEvent::Connection(ConnectionState::Kicked))
+            }
+            Event::FileDone { file_id, file_url } => {
+                self.inner.uploads.notify(file_id, file_url);
+            }
             _ => {
                 let Some(uid) = self.own_id() else { return };
                 let history = matches!(ev, Event::OldMessages { .. });
@@ -512,33 +559,21 @@ impl Core {
         let uid = zalo.own_id().to_owned();
         self.inner.limiter.acquire(thread_id).await;
 
-        let client_ms = now_ms();
-        let client_id = client_ms.to_string();
-        let pending = Message {
-            id: local_message_id(&client_id),
-            client_id: client_id.clone(),
-            thread_id: thread_id.to_owned(),
-            thread_kind: kind,
-            sender_id: uid.clone(),
-            sender_name: None,
-            is_self: true,
-            content: Content::Text {
+        let client_ms = self.next_client_ms();
+        let mut pending = pending_message(
+            thread_id,
+            kind,
+            &uid,
+            client_ms,
+            Content::Text {
                 text: text.to_owned(),
             },
-            quote: quote.map(|q| quote_of(q, &uid)),
-            mentions: if kind == ThreadKind::Group {
-                mentions.to_vec()
-            } else {
-                Vec::new()
-            },
-            reactions: Vec::new(),
-            recalled: false,
-            status: SendStatus::Pending,
-            sent_at: now(),
-        };
-        self.with_store(|s| s.insert_pending(&pending))?;
-        self.emit(AppEvent::MessageUpserted(Box::new(pending.clone())));
-        self.emit(AppEvent::ConversationsChanged);
+        );
+        pending.quote = quote.map(|q| quote_of(q, &uid));
+        if kind == ThreadKind::Group {
+            pending.mentions = mentions.to_vec();
+        }
+        self.show_pending(&pending)?;
 
         let raw_quote = quote.map(raw_for_quote);
         let content = MessageContent {
@@ -563,9 +598,24 @@ impl Core {
                 client_ms,
             )
             .await;
+        self.finish_send(pending, sent.map_err(Into::into))
+    }
+
+    /// Lưu tin "đang gửi" và báo giao diện.
+    fn show_pending(&self, pending: &Message) -> Result<()> {
+        self.with_store(|s| s.insert_pending(pending))?;
+        self.emit(AppEvent::MessageUpserted(Box::new(pending.clone())));
+        self.emit(AppEvent::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Kết thúc một lần gửi: xác nhận tin chờ bằng id máy chủ, hoặc đánh dấu lỗi.
+    fn finish_send(&self, pending: Message, sent: Result<MessageRef>) -> Result<Message> {
+        let thread_id = pending.thread_id.clone();
+        let client_id = pending.client_id.clone();
         match sent {
             Ok(r) => {
-                self.with_store(|s| s.confirm_sent(thread_id, &client_id, &r.msg_id, None))?;
+                self.with_store(|s| s.confirm_sent(&thread_id, &client_id, &r.msg_id, None))?;
                 let msg = self
                     .with_store(|s| s.message(&r.msg_id))?
                     .unwrap_or_else(|| Message {
@@ -574,22 +624,248 @@ impl Core {
                         ..pending.clone()
                     });
                 self.emit(AppEvent::MessageConfirmed {
-                    thread_id: thread_id.to_owned(),
+                    thread_id,
                     local_id: pending.id.clone(),
                     message: Box::new(msg.clone()),
                 });
                 Ok(msg)
             }
             Err(e) => {
-                self.with_store(|s| s.set_send_status(thread_id, &client_id, SendStatus::Failed))?;
+                self.with_store(|s| s.set_send_status(&thread_id, &client_id, SendStatus::Failed))?;
                 let failed = Message {
                     status: SendStatus::Failed,
                     ..pending
                 };
                 self.emit(AppEvent::MessageUpserted(Box::new(failed)));
-                Err(e.into())
+                Err(e)
             }
         }
+    }
+
+    /// Đổi nội dung tin "đang gửi" (gắn URL sau khi tải lên) và báo giao diện.
+    fn update_pending(&self, pending: &mut Message, content: Content) -> Result<()> {
+        pending.content = content;
+        self.with_store(|s| {
+            s.set_pending_content(&pending.thread_id, &pending.client_id, &pending.content)
+        })?;
+        self.emit(AppEvent::MessageUpserted(Box::new(pending.clone())));
+        Ok(())
+    }
+
+    // ============================================================ ảnh, tệp, sticker
+
+    /// Gửi ảnh/tệp, mỗi tệp một tin, lần lượt (có giới hạn tốc độ). Ảnh PNG/JPEG/WebP gửi kiểu
+    /// ảnh; còn lại (kể cả GIF) gửi kiểu tệp — tệp cần realtime đang kết nối vì Zalo báo URL
+    /// qua `file_done`.
+    ///
+    /// Kiểm tra trước (số tệp, cỡ, đuôi cấm theo `settings.features.sharefile`): sai thì trả lỗi,
+    /// không gửi gì. Mỗi tệp hiện ngay bản "đang gửi" rồi được xác nhận hoặc đánh dấu lỗi; nếu
+    /// có tệp lỗi, trả lỗi đầu tiên sau khi đã thử hết (các tin thành công vẫn có qua event).
+    pub async fn send_files(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        files: Vec<OutgoingFile>,
+    ) -> Result<Vec<Message>> {
+        let zalo = self.zalo()?;
+        let limits = zalo.share_file_limits();
+        if files.len() > MAX_FILES_PER_SEND {
+            return Err(Error::Data(format!(
+                "mỗi lần gửi tối đa {MAX_FILES_PER_SEND} tệp"
+            )));
+        }
+        limits.check_count(files.len())?;
+        let prepared: Vec<PreparedFile> = files.into_iter().map(PreparedFile::new).collect();
+        for f in &prepared {
+            limits.check_file(&f.name, f.bytes.len() as u64)?;
+        }
+        if prepared.iter().any(|f| f.image.is_none()) && !self.is_online() {
+            return Err(Error::Data(
+                "chưa kết nối realtime nên chưa gửi được tệp, thử lại sau".into(),
+            ));
+        }
+
+        let uid = zalo.own_id().to_owned();
+        let mut sent = Vec::new();
+        let mut first_err = None;
+        for f in prepared {
+            self.inner.limiter.acquire(thread_id).await;
+            let client_ms = self.next_client_ms();
+            let content = match f.image {
+                Some((w, h)) => Content::Image {
+                    url: String::new(),
+                    thumb_url: None,
+                    width: Some(w),
+                    height: Some(h),
+                    caption: None,
+                },
+                None => Content::File {
+                    url: String::new(),
+                    name: f.name.clone(),
+                    size: f.bytes.len() as u64,
+                },
+            };
+            let mut pending = pending_message(thread_id, kind, &uid, client_ms, content);
+            self.show_pending(&pending)?;
+            let r = self
+                .upload_and_send(&zalo, &f, &mut pending, client_ms)
+                .await;
+            match self.finish_send(pending, r) {
+                Ok(m) => sent.push(m),
+                Err(e) => {
+                    tracing::warn!("gửi tệp lỗi: {e}");
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        match first_err {
+            Some(e) => Err(e),
+            None => Ok(sent),
+        }
+    }
+
+    fn is_online(&self) -> bool {
+        self.inner.online.load(Ordering::Relaxed)
+    }
+
+    async fn upload_and_send(
+        &self,
+        zalo: &Zalo,
+        f: &PreparedFile,
+        pending: &mut Message,
+        client_ms: i64,
+    ) -> Result<MessageRef> {
+        let thread_id = pending.thread_id.clone();
+        let tt = mapping::thread_type(pending.thread_kind);
+        let up = zalo
+            .upload_attachment(&f.name, &f.bytes, &thread_id, tt, client_ms)
+            .await?;
+        match up {
+            Uploaded::Image(img) => {
+                let url = if img.normal_url.is_empty() {
+                    img.hd_url.clone()
+                } else {
+                    img.normal_url.clone()
+                };
+                let content = Content::Image {
+                    url,
+                    thumb_url: Some(img.thumb_url.clone()).filter(|t| !t.is_empty()),
+                    width: Some(img.width),
+                    height: Some(img.height),
+                    caption: None,
+                };
+                self.update_pending(pending, content)?;
+                Ok(zalo.send_image(&img, "", &thread_id, tt, client_ms).await?)
+            }
+            Uploaded::File(p) => {
+                let url = self
+                    .inner
+                    .uploads
+                    .wait(&p.file_id, FILE_DONE_TIMEOUT)
+                    .await
+                    .map_err(|e| {
+                        tracing::warn!("chờ file_done lỗi: {e}");
+                        Error::Data("Zalo chưa báo xử lý xong tệp, hãy thử gửi lại".into())
+                    })?;
+                let file = p.complete(url);
+                let content = Content::File {
+                    url: file.file_url.clone(),
+                    name: file.file_name.clone(),
+                    size: file.total_size,
+                };
+                self.update_pending(pending, content)?;
+                Ok(zalo.send_file(&file, &thread_id, tt).await?)
+            }
+        }
+    }
+
+    /// Gửi sticker (hiện "đang gửi" trước, như tin chữ).
+    pub async fn send_sticker(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        sticker: StickerInfo,
+    ) -> Result<Message> {
+        let id = i64::try_from(sticker.id).map_err(|_| Error::Data("sticker id sai".into()))?;
+        let cate =
+            i64::try_from(sticker.category_id).map_err(|_| Error::Data("sticker id sai".into()))?;
+        let zalo = self.zalo()?;
+        let uid = zalo.own_id().to_owned();
+        self.inner.limiter.acquire(thread_id).await;
+        let client_ms = self.next_client_ms();
+        let pending = pending_message(
+            thread_id,
+            kind,
+            &uid,
+            client_ms,
+            Content::Sticker {
+                id: sticker.id,
+                category_id: sticker.category_id,
+                url: sticker.url.clone(),
+            },
+        );
+        self.show_pending(&pending)?;
+        let sent = zalo
+            .send_sticker_with_client_id(
+                id,
+                cate,
+                sticker.kind,
+                thread_id,
+                mapping::thread_type(kind),
+                client_ms,
+            )
+            .await;
+        self.finish_send(pending, sent.map_err(Into::into))
+    }
+
+    /// Tìm sticker theo từ khoá (`getStickers` → `getStickersDetail`), tối đa
+    /// [`STICKER_SEARCH_LIMIT`]. Từ khoá rỗng → gộp kết quả của [`DEFAULT_STICKER_KEYWORDS`].
+    /// Kết quả được nhớ theo từ khoá trong phiên chạy.
+    pub async fn search_stickers(&self, keyword: &str) -> Result<Vec<StickerInfo>> {
+        let key = keyword.trim().to_lowercase();
+        if let Some(hit) = lock(&self.inner.sticker_cache).get(&key) {
+            return Ok(hit.clone());
+        }
+        let zalo = self.zalo()?;
+        let keywords: Vec<&str> = if key.is_empty() {
+            DEFAULT_STICKER_KEYWORDS.to_vec()
+        } else {
+            vec![key.as_str()]
+        };
+        let per_keyword = STICKER_SEARCH_LIMIT.div_ceil(keywords.len());
+        let mut ids: Vec<i64> = Vec::new();
+        for kw in keywords {
+            match zalo.get_stickers(kw).await {
+                Ok(found) => ids.extend(
+                    found
+                        .into_iter()
+                        .filter(|id| *id > 0)
+                        .take(per_keyword)
+                        .collect::<Vec<_>>(),
+                ),
+                // Bộ mặc định: một từ khoá lỗi thì bỏ qua.
+                Err(e) if key.is_empty() => tracing::warn!("tìm sticker lỗi: {e}"),
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let mut seen = std::collections::HashSet::new();
+        ids.retain(|id| seen.insert(*id));
+        ids.truncate(STICKER_SEARCH_LIMIT);
+        let out: Vec<StickerInfo> = if ids.is_empty() {
+            Vec::new()
+        } else {
+            zalo.get_stickers_detail(&ids)
+                .await?
+                .iter()
+                .filter_map(mapping::sticker_info)
+                .collect()
+        };
+        let mut cache = lock(&self.inner.sticker_cache);
+        if cache.len() >= STICKER_CACHE_CAP {
+            cache.clear();
+        }
+        cache.insert(key, out.clone());
+        Ok(out)
     }
 
     /// Thả cảm xúc `emoji` (ký tự emoji, vd "❤️") lên tin.
@@ -837,6 +1113,77 @@ impl Error {
             self,
             Error::NotLoggedIn | Error::Zalo(zproto::Error::Login(_) | zproto::Error::NotLoggedIn)
         )
+    }
+}
+
+/// Tin "đang gửi" của mình với `client_id` = `client_ms`.
+fn pending_message(
+    thread_id: &str,
+    kind: ThreadKind,
+    uid: &str,
+    client_ms: i64,
+    content: Content,
+) -> Message {
+    let client_id = client_ms.to_string();
+    Message {
+        id: local_message_id(&client_id),
+        client_id,
+        thread_id: thread_id.to_owned(),
+        thread_kind: kind,
+        sender_id: uid.to_owned(),
+        sender_name: None,
+        is_self: true,
+        content,
+        quote: None,
+        mentions: Vec::new(),
+        reactions: Vec::new(),
+        recalled: false,
+        status: SendStatus::Pending,
+        sent_at: now(),
+    }
+}
+
+/// Tệp đã phân loại để gửi: ảnh (PNG/JPEG/WebP đọc được kích thước) hay tệp thường.
+struct PreparedFile {
+    /// Tên gửi lên Zalo (ảnh thiếu đuôi đúng thì thêm đuôi theo định dạng thật).
+    name: String,
+    bytes: Vec<u8>,
+    /// `Some((rộng, cao))` nếu gửi kiểu ảnh.
+    image: Option<(u32, u32)>,
+}
+
+impl PreparedFile {
+    fn new(f: OutgoingFile) -> Self {
+        let info = if f.is_image() {
+            image_info(&f.bytes).filter(|i| i.format != ImageFormat::Gif)
+        } else {
+            None
+        };
+        let base = if f.name.trim().is_empty() {
+            "tep".to_owned()
+        } else {
+            f.name.trim().to_owned()
+        };
+        match info {
+            Some(i) => {
+                let name = if AttachmentKind::from_file_name(&base) == AttachmentKind::Image {
+                    base
+                } else {
+                    format!("{base}.{}", i.format.extension())
+                };
+                Self {
+                    name,
+                    bytes: f.bytes,
+                    image: Some((i.width, i.height)),
+                }
+            }
+            // Tên đuôi ảnh mà nội dung không đọc được → upload báo lỗi rõ ràng.
+            None => Self {
+                name: base,
+                bytes: f.bytes,
+                image: None,
+            },
+        }
     }
 }
 
