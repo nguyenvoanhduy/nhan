@@ -5,14 +5,21 @@
 //! - `store`: cache cục bộ SQLite + FTS5 cho hội thoại, tin nhắn, danh bạ, nhóm.
 //! - `mapping`: chuyển kiểu thô của `zproto` sang `shared::model`.
 //! - `paths`: thư mục dữ liệu của ứng dụng.
-//! - (sau) `sync`, `EventBus`, giới hạn tốc độ gửi.
+//! - `engine` (`Core`): đăng nhập, đồng bộ, realtime → Store → `bus` (`AppEvent`), gửi tin.
+//! - `ratelimit`: giới hạn tốc độ gửi.
 
+pub mod bus;
+mod engine;
 pub mod mapping;
 pub mod paths;
+pub mod ratelimit;
 pub mod session;
 pub mod store;
 
+pub use bus::{AppEvent, ConnectionState, EventBus};
+pub use engine::Core;
 pub use shared::model;
+pub use zproto::QrEvent;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

@@ -113,6 +113,22 @@ impl Store {
             .execute([key])?;
         Ok(n > 0)
     }
+
+    /// Xoá sạch dữ liệu (khi đăng xuất có chọn xoá dữ liệu); giữ nguyên lược đồ.
+    pub fn wipe(&self) -> Result<()> {
+        self.conn.execute_batch(
+            "BEGIN;
+             DELETE FROM messages_fts;
+             DELETE FROM messages;
+             DELETE FROM threads;
+             DELETE FROM chat_groups;
+             DELETE FROM users;
+             DELETE FROM kv;
+             COMMIT;
+             VACUUM;",
+        )?;
+        Ok(())
+    }
 }
 
 // -------------------------------------------------------------------- tiện ích chung

@@ -358,7 +358,24 @@ impl Zalo {
         thread_id: &str,
         kind: ThreadType,
     ) -> Result<MessageRef> {
-        let ctx = self.ctx();
+        self.send_message_with_client_id(content, quote, thread_id, kind, now_ms())
+            .await
+    }
+
+    /// Như [`Self::send_message`] nhưng `clientId` do bên gọi chọn (ms), để hiển thị tin
+    /// "đang gửi" trước và khớp với bản máy chủ gửi về qua WebSocket theo `cliMsgId`.
+    pub async fn send_message_with_client_id(
+        &self,
+        content: impl Into<MessageContent>,
+        quote: Option<&RawMessage>,
+        thread_id: &str,
+        kind: ThreadType,
+        client_id: i64,
+    ) -> Result<MessageRef> {
+        let ctx = Ctx {
+            now: client_id,
+            ..self.ctx()
+        };
         let req = send_text_req(&content.into(), quote, thread_id, kind, &ctx)?;
         let data = self.exec(req).await?;
         Ok(MessageRef {

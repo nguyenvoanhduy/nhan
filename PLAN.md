@@ -131,11 +131,12 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
   — ✅ 2026-12-12 (`examples/roundtrip.rs`: tài khoản chính nhắn "nhan test" → nhận realtime → trả lời có trích dẫn)
 
 ### Phase 3 — nhan-core
-- [ ] `Session`: lưu/khôi phục phiên qua keyring; đăng xuất xoá sạch
-- [ ] `Store`: SQLite (migrations nhúng), bảng threads/messages/users/groups, FTS5 với cột bỏ dấu tiếng Việt
-- [ ] Mapping `zproto` → `shared::model`; `Sync`: tải danh bạ/nhóm/lịch sử lúc mở app, ghi tin realtime
-- [ ] `EventBus` cho UI; rate limit gửi tin (ví dụ ≤ 1 tin/giây/hội thoại, cấu hình được)
+- [x] `Session`: file AES-256-GCM + khoá 32 byte trong keyring (blob keyring Windows giới hạn ~2,5 KB); đăng xuất xoá phiên (+ tuỳ chọn xoá cache)
+- [x] `Store`: SQLite (migrations nhúng), bảng threads/messages/users/groups, FTS5 với cột bỏ dấu tiếng Việt
+- [x] Mapping `zproto` → `shared::model`; `Core` (engine): tải danh bạ/nhóm/ghim lúc mở app, xin tin gần đây (WS 510/511), ghi tin realtime
+- [x] `EventBus` (`AppEvent`) cho UI; rate limit gửi tin (1 tin/giây/hội thoại, 4 tin/giây toàn cục, cấu hình được)
 - **DoD:** test tích hợp với Store tạm + event giả; khởi động lại app không phải quét QR lại
+  — ✅ 2026-12-12 (`tests/core_events.rs`; `examples/restart.rs` live: 2 lần mở liên tiếp khôi phục phiên ~0,2 s, realtime + đồng bộ OK)
 
 ### Phase 4 — App: nối dữ liệu thật
 - [ ] Trait `Backend` + `MockBackend` (web) + `RealBackend` (desktop); bỏ `mock.rs` cũ
