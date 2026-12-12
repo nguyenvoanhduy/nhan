@@ -141,11 +141,14 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 ### Phase 4 — App: nối dữ liệu thật
 - [x] Trait `Backend` + `MockBackend` (web) + `RealBackend` (desktop, runtime tokio riêng); bỏ `mock.rs` cũ
 - [x] Màn đăng nhập QR; khôi phục phiên tự động
-- [ ] Danh sách hội thoại thật (unread, pin, mute, sắp xếp), lịch sử cuộn vô hạn, gửi text/quote/mention
-  (xong: unread, pin, sắp xếp, cuộn vô hạn, text, quote — còn: **gửi mention**, **bật/tắt thông báo (mute)**)
-- [ ] Reaction, thu hồi, xoá, chuyển tiếp, typing, "Đã xem"
-  (xong: reaction, thu hồi, xoá, typing, hiển thị "Đã xem" — còn: **gửi sự kiện đã xem**, **chuyển tiếp**, **gửi lại tin lỗi**, **nút kết nối lại**)
-- [ ] Thông báo hệ thống, tray, badge số chưa đọc
+- [x] Danh sách hội thoại thật (unread, pin, mute, sắp xếp), lịch sử cuộn vô hạn, gửi text/quote/mention
+- [x] Reaction, thu hồi, xoá, chuyển tiếp (tin chữ, ≤5 hội thoại), typing, "Đã xem" (gửi + hiển thị), gửi lại, kết nối lại
+- [x] Thông báo hệ thống (notify-rust), tray (đóng = ẩn xuống khay), badge "Nhắn (N)" trên tiêu đề
+- **Còn mở (người dùng tạm bỏ qua 2026-12-12):**
+  - Toast Windows vào trung tâm thông báo nhưng không bật banner (nghi Do-not-disturb / banner của AUMID PowerShell
+    bị tắt) → Phase 7: đăng ký AUMID "Nhắn" khi đóng gói.
+  - Một lần app tự về màn QR sau khi đã đăng nhập (chưa tái hiện được). Đã thêm log `%LOCALAPPDATA%\Nhan\logs\app.log`
+    (vòng đời/kết nối, không có dữ liệu nhạy cảm) để bắt lần sau.
 - **DoD:** chạy `dx serve --platform desktop`, đăng nhập tài khoản phụ, nhắn qua lại với điện thoại; Playwright chụp bản web+Mock khớp đặc tả mục 4
   — ✅ 2026-12-12: app desktop (`dx build`) khôi phục phiên tài khoản phụ, người dùng nhắn qua lại với điện thoại OK; `e2e/flows.mjs` chụp 21 ảnh bản web
 

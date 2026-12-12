@@ -141,3 +141,28 @@ mod tests {
         assert_eq!(fold("Nhóm Dự Án Đẹp"), "nhom du an dep");
     }
 }
+
+/// Nhật ký chẩn đoán (chỉ bản desktop): `%LOCALAPPDATA%\Nhan\logs\app.log`.
+/// Chỉ ghi sự kiện vòng đời / lỗi — KHÔNG ghi nội dung tin, cookie, khoá.
+pub fn app_log(msg: &str) {
+    #[cfg(feature = "desktop")]
+    {
+        use std::io::Write;
+        let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
+        let dir = std::path::PathBuf::from(base).join("Nhan").join("logs");
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("app.log"))
+        {
+            let _ = writeln!(f, "{} {msg}", now_ms());
+        }
+    }
+    #[cfg(not(feature = "desktop"))]
+    let _ = msg;
+}

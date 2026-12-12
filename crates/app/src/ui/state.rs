@@ -148,6 +148,7 @@ impl Ui {
     }
 
     pub fn reset_session(mut self) {
+        crate::util::app_log("reset_session → màn QR");
         self.open.set(None);
         self.forward.set(None);
         self.typing.write().clear();
@@ -177,7 +178,10 @@ pub async fn run_event_loop(backend: SharedBackend, ui: Ui) {
         let mut typing = ui.typing;
         let mut connection = ui.connection;
         match ev {
-            AppEvent::Connection(state) => connection.set(state),
+            AppEvent::Connection(state) => {
+                crate::util::app_log(&format!("connection: {state:?}"));
+                connection.set(state)
+            }
             AppEvent::ConversationsChanged
             | AppEvent::SyncFinished
             | AppEvent::ContactsChanged

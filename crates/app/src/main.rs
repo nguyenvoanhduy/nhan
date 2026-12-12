@@ -34,7 +34,10 @@ fn main() {
 
 #[component]
 fn App() -> Element {
-    let backend = use_context_provider(backend::default_backend);
+    let backend = use_context_provider(|| {
+        util::app_log("App khởi tạo backend");
+        backend::default_backend()
+    });
     let ui = use_context_provider(Ui::default);
 
     // Vòng nghe sự kiện toàn cục (đăng ký trước khi khôi phục phiên để không lỡ sự kiện).
@@ -53,7 +56,13 @@ fn App() -> Element {
                 let mut show_info = ui.show_info;
                 show_info.set(width >= WIDE_PX);
                 let mut phase = ui.phase;
-                match backend.restore().await {
+                util::app_log("restore: bắt đầu");
+                let res = backend.restore().await;
+                util::app_log(&match &res {
+                    Ok(v) => format!("restore: Ok({v})"),
+                    Err(e) => format!("restore: Err({e})"),
+                });
+                match res {
                     Ok(true) => {
                         ui.refresh_conversations();
                         phase.set(Phase::Main);

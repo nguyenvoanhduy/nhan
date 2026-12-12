@@ -9,10 +9,12 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 
+use dioxus::desktop::tao::event::{Event, WindowEvent};
 use dioxus::desktop::trayicon::menu::{Menu, MenuItem, PredefinedMenuItem};
 use dioxus::desktop::trayicon::{Icon as TrayImage, TrayIcon, TrayIconBuilder};
 use dioxus::desktop::{
-    WindowCloseBehaviour, icon_from_memory, use_tray_menu_event_handler, window,
+    WindowCloseBehaviour, icon_from_memory, use_tray_menu_event_handler, use_wry_event_handler,
+    window,
 };
 use dioxus::prelude::*;
 use shared::model::{Message, SendStatus, ThreadKind};
@@ -127,12 +129,35 @@ pub fn notify_incoming(backend: &SharedBackend, ui: Ui, m: &Message) {
 
     // `show()` chặn (WinRT / D-Bus) → chạy ở luồng riêng, không làm đứng giao diện.
     std::thread::spawn(move || {
-        let _ = notify_rust::Notification::new()
+        let res = notify_rust::Notification::new()
             .appname("Nhắn")
             .summary(&title)
             .body(&body)
             .show();
+        if let Err(e) = res {
+            log_notify_error(&e.to_string());
+        }
     });
+}
+
+/// Ghi lỗi hiện thông báo (chỉ thông điệp lỗi, không có nội dung tin) vào
+/// `%LOCALAPPDATA%\Nhan\logs\notify.log` để chẩn đoán.
+fn log_notify_error(err: &str) {
+    use std::io::Write;
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let dir = std::path::PathBuf::from(base).join("Nhan").join("logs");
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("notify.log"))
+    {
+        let _ = writeln!(f, "{} {err}", now_ms());
+    }
 }
 
 fn build_tray() -> Option<TrayIcon> {
@@ -175,6 +200,33 @@ pub fn use_desktop_shell(unread: Memo<u32>) {
             w.set_close_behavior(WindowCloseBehaviour::WindowCloses);
             w.close();
         }
+    });
+
+    // Cửa sổ mất focus / thu nhỏ / ẩn xuống khay → không coi hội thoại đang mở là "đang xem":
+    // tin tới được tính chưa đọc và có thông báo. Có focus lại → đánh dấu đã đọc + đã xem.
+    let backend = use_context::<SharedBackend>();
+    let ui = use_context::<Ui>();
+    use_wry_event_handler(move |ev, _| {
+        let Event::WindowEvent {
+            event: WindowEvent::Focused(focused),
+            ..
+        } = ev
+        else {
+            return;
+        };
+        let open = ui.open.peek().as_ref().map(|t| t.id.clone());
+        if *focused {
+            if let Some(id) = open {
+                backend.set_open_thread(Some(&id));
+                let b = backend.clone();
+                ui.spawn_app(async move {
+                    let _ = b.mark_seen(&id).await;
+                });
+            }
+        } else {
+            backend.set_open_thread(None);
+        }
+        ui.refresh_conversations();
     });
 
     use_effect(move || {
