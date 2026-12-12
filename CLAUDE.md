@@ -21,7 +21,9 @@ Kế hoạch & checklist: `PLAN.md` — luôn làm mục chưa tick đầu tiên
   (dùng PrintWindow, chỉ chụp cửa sổ Nhắn — KHÔNG dùng chụp vùng màn hình vì sẽ dính cửa sổ khác của người dùng).
 - Live (tài khoản phụ): `cargo run -p zproto --example live -- login` (mở ảnh QR, lưu phiên mã hoá ở
   `%LOCALAPPDATA%\Nhan\dev`, khoá trong keyring) → `-- check` / `cargo test -p zproto --test live -- --ignored` / `-- logout`.
-- Ổ C ít chỗ: `dx build` có thể tự cài `nightly-x86_64-pc-windows-gnu` (~1,6 GB) — kiểm `rustup toolchain list`, gỡ nếu có.
+- Ổ C và E rất chật. `dx` từng khiến rustup tự cài `nightly-x86_64-pc-windows-gnu` (~1,6 GB) — đã
+  `rustup set auto-install disable`; nếu dx đòi nightly thì KHÔNG cài. `target/` dễ phình > 15 GB: kiểm
+  `Get-PSDrive C,E` trước build lớn, E < 3 GB thì xoá `target/debug`. Đầy ổ từng làm hỏng file toolchain.
 - Sinh lại test vector: `cd tools/vectors; npm install --ignore-scripts; node gen.mjs`.
 - Logo/icon: `cd tools/brand; node build.mjs`.
 
