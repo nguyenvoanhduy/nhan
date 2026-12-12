@@ -23,6 +23,9 @@ use crate::session::{KEYRING_SERVICE, SessionStore};
 use crate::store::{MessageCursor, Store, ThreadMeta};
 use crate::{Error, Result};
 
+/// Tên hiển thị của hội thoại gửi cho chính mình (`send2me_id`).
+pub const CLOUD_TITLE: &str = "Cloud của tôi";
+
 /// Số nhóm mỗi lần gọi `getGroupInfo`.
 const GROUP_INFO_CHUNK: usize = 50;
 
@@ -191,6 +194,20 @@ impl Core {
             .own_uid
             .write()
             .unwrap_or_else(|e| e.into_inner()) = Some(uid);
+
+        // "Cloud của tôi" (gửi tin cho chính mình): đặt tên thay vì hiện ID số.
+        if let Some(cloud) = zalo.session.send2me_id.clone() {
+            self.with_store(|s| {
+                let mut meta = s
+                    .thread_meta(&cloud)?
+                    .unwrap_or_else(|| ThreadMeta::new(&cloud, ThreadKind::User));
+                if meta.title.is_empty() {
+                    meta.title = CLOUD_TITLE.to_owned();
+                    s.upsert_thread_meta(&meta)?;
+                }
+                Ok(())
+            })?;
+        }
 
         // Realtime trước để không lỡ tin trong lúc đồng bộ.
         self.emit(AppEvent::Connection(ConnectionState::Connecting));

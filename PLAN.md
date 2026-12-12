@@ -139,12 +139,15 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
   — ✅ 2026-12-12 (`tests/core_events.rs`; `examples/restart.rs` live: 2 lần mở liên tiếp khôi phục phiên ~0,2 s, realtime + đồng bộ OK)
 
 ### Phase 4 — App: nối dữ liệu thật
-- [ ] Trait `Backend` + `MockBackend` (web) + `RealBackend` (desktop); bỏ `mock.rs` cũ
-- [ ] Màn đăng nhập QR; khôi phục phiên tự động
+- [x] Trait `Backend` + `MockBackend` (web) + `RealBackend` (desktop, runtime tokio riêng); bỏ `mock.rs` cũ
+- [x] Màn đăng nhập QR; khôi phục phiên tự động
 - [ ] Danh sách hội thoại thật (unread, pin, mute, sắp xếp), lịch sử cuộn vô hạn, gửi text/quote/mention
+  (xong: unread, pin, sắp xếp, cuộn vô hạn, text, quote — còn: **gửi mention**, **bật/tắt thông báo (mute)**)
 - [ ] Reaction, thu hồi, xoá, chuyển tiếp, typing, "Đã xem"
+  (xong: reaction, thu hồi, xoá, typing, hiển thị "Đã xem" — còn: **gửi sự kiện đã xem**, **chuyển tiếp**, **gửi lại tin lỗi**, **nút kết nối lại**)
 - [ ] Thông báo hệ thống, tray, badge số chưa đọc
 - **DoD:** chạy `dx serve --platform desktop`, đăng nhập tài khoản phụ, nhắn qua lại với điện thoại; Playwright chụp bản web+Mock khớp đặc tả mục 4
+  — ✅ 2026-12-12: app desktop (`dx build`) khôi phục phiên tài khoản phụ, người dùng nhắn qua lại với điện thoại OK; `e2e/flows.mjs` chụp 21 ảnh bản web
 
 ### Phase 5 — Media
 - [ ] Gửi ảnh/file (chọn file, kéo-thả, dán ảnh) qua `uploadAttachment`; tải & cache ảnh/file nhận được
