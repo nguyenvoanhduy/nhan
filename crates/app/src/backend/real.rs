@@ -133,6 +133,7 @@ impl RealBackend {
     }
 
     /// Lỗi mở dữ liệu (nếu có).
+    #[cfg_attr(not(test), allow(dead_code))] // cho màn hình lỗi khởi động sau này; test dùng
     pub fn open_error(&self) -> Option<&str> {
         self.engine.as_ref().err().map(String::as_str)
     }

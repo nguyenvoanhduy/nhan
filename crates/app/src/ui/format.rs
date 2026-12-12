@@ -1,0 +1,190 @@
+//! Định dạng hiển thị: xem trước tin nhắn, thời gian tương đối, dung lượng, thời lượng.
+
+use shared::Timestamp;
+use shared::model::{Content, Conversation, Message, ThreadKind};
+
+use crate::util::{local, now};
+
+/// Mô tả ngắn một nội dung (dùng cho danh sách hội thoại, trích dẫn, kết quả tìm kiếm).
+pub fn preview_text(content: &Content) -> String {
+    match content {
+        Content::Text { text } => text.replace('\n', " "),
+        Content::Image { caption, .. } => with_caption("[Hình ảnh]", caption),
+        Content::File { name, .. } => format!("[File] {name}"),
+        Content::Sticker { .. } => "[Sticker]".into(),
+        Content::Video { caption, .. } => with_caption("[Video]", caption),
+        Content::Voice { .. } => "[Tin nhắn thoại]".into(),
+        Content::Gif { .. } => "[GIF]".into(),
+        Content::Link { url, title, .. } => format!("[Link] {}", title.as_deref().unwrap_or(url)),
+        Content::Unsupported { summary, .. } => summary.clone(),
+    }
+}
+
+fn with_caption(tag: &str, caption: &Option<String>) -> String {
+    match caption.as_deref().map(str::trim) {
+        Some(c) if !c.is_empty() => format!("{tag} {c}"),
+        _ => tag.to_string(),
+    }
+}
+
+/// Dòng xem trước của một hội thoại: "Bạn: ...", "Tên: ..." (nhóm).
+pub fn conversation_preview(c: &Conversation) -> String {
+    let Some(m) = &c.last_message else {
+        return String::new();
+    };
+    let body = if m.recalled {
+        "Tin nhắn đã được thu hồi".to_string()
+    } else {
+        preview_text(&m.content)
+    };
+    if matches!(m.content, Content::Unsupported { .. }) && !m.recalled {
+        return body;
+    }
+    if m.is_self {
+        format!("Bạn: {body}")
+    } else if c.kind == ThreadKind::Group {
+        match m.sender_name.as_deref() {
+            Some(n) => format!("{}: {body}", short_name(n)),
+            None => body,
+        }
+    } else {
+        body
+    }
+}
+
+/// Tên gọi ngắn (từ cuối) cho nhóm: "Trần Bảo" → "Bảo".
+pub fn short_name(name: &str) -> &str {
+    name.split_whitespace().last().unwrap_or(name)
+}
+
+pub fn sender_label(m: &Message) -> String {
+    if m.is_self {
+        "Bạn".into()
+    } else {
+        m.sender_name.clone().unwrap_or_else(|| m.sender_id.clone())
+    }
+}
+
+fn same_day(a: Timestamp, b: Timestamp) -> bool {
+    local(a).date() == local(b).date()
+}
+
+fn is_yesterday(ts: Timestamp, today: Timestamp) -> bool {
+    local(today)
+        .date()
+        .previous_day()
+        .is_some_and(|d| d == local(ts).date())
+}
+
+/// Giờ:phút địa phương.
+pub fn clock(ts: Timestamp) -> String {
+    let t = local(ts);
+    format!("{:02}:{:02}", t.hour(), t.minute())
+}
+
+/// Thời gian ở danh sách hội thoại: "14:05" hôm nay, "Hôm qua", "dd/MM", năm khác "dd/MM/yy".
+pub fn list_time(ts: Timestamp) -> String {
+    let today = now();
+    if same_day(ts, today) {
+        return clock(ts);
+    }
+    if is_yesterday(ts, today) {
+        return "Hôm qua".into();
+    }
+    let t = local(ts);
+    if t.year() == local(today).year() {
+        format!("{:02}/{:02}", t.day(), u8::from(t.month()))
+    } else {
+        format!(
+            "{:02}/{:02}/{:02}",
+            t.day(),
+            u8::from(t.month()),
+            t.year() % 100
+        )
+    }
+}
+
+/// Nhãn ngăn cách ngày trong khung chat.
+pub fn day_label(ts: Timestamp) -> String {
+    let today = now();
+    if same_day(ts, today) {
+        return "Hôm nay".into();
+    }
+    if is_yesterday(ts, today) {
+        return "Hôm qua".into();
+    }
+    let t = local(ts);
+    let wd = match t.weekday() {
+        time::Weekday::Monday => "Thứ Hai",
+        time::Weekday::Tuesday => "Thứ Ba",
+        time::Weekday::Wednesday => "Thứ Tư",
+        time::Weekday::Thursday => "Thứ Năm",
+        time::Weekday::Friday => "Thứ Sáu",
+        time::Weekday::Saturday => "Thứ Bảy",
+        time::Weekday::Sunday => "Chủ Nhật",
+    };
+    format!(
+        "{wd}, {:02}/{:02}/{}",
+        t.day(),
+        u8::from(t.month()),
+        t.year()
+    )
+}
+
+pub fn same_local_day(a: Timestamp, b: Timestamp) -> bool {
+    same_day(a, b)
+}
+
+/// "1,2 MB" (dấu phẩy thập phân kiểu Việt).
+pub fn file_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut v = bytes as f64;
+    let mut i = 0;
+    while v >= 1024.0 && i < UNITS.len() - 1 {
+        v /= 1024.0;
+        i += 1;
+    }
+    if i == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[i]).replace('.', ",")
+    }
+}
+
+/// "m:ss".
+pub fn duration(ms: u64) -> String {
+    let s = ms / 1000;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Phần mở rộng file viết hoa ("PDF"), rỗng nếu không có.
+pub fn file_ext(name: &str) -> String {
+    match name.rsplit_once('.') {
+        Some((_, ext)) if ext.len() <= 5 => ext.to_uppercase(),
+        _ => String::new(),
+    }
+}
+
+/// Tên miền của URL để hiện ở thẻ link.
+pub fn domain(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    host.strip_prefix("www.").unwrap_or(host)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_and_durations() {
+        assert_eq!(file_size(512), "512 B");
+        assert_eq!(file_size(2_457_600), "2,3 MB");
+        assert_eq!(duration(74_000), "1:14");
+        assert_eq!(
+            domain("https://www.rust-lang.org/vi/learn"),
+            "rust-lang.org"
+        );
+        assert_eq!(file_ext("BaoCao.pdf"), "PDF");
+    }
+}
