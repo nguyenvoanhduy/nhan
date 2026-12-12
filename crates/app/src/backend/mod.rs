@@ -14,7 +14,9 @@ use std::rc::Rc;
 use futures_channel::mpsc::UnboundedReceiver;
 use shared::Timestamp;
 pub use shared::event::{AppEvent, ConnectionState};
-use shared::model::{Conversation, Group, Mention, Message, MessageId, ThreadKind, User};
+use shared::model::{
+    Conversation, Group, Mention, Message, MessageId, OutgoingFile, StickerInfo, ThreadKind, User,
+};
 
 pub mod mock;
 #[cfg(feature = "desktop")]
@@ -61,6 +63,7 @@ impl From<&Message> for Cursor {
     }
 }
 
+#[allow(dead_code)] // TẠM (Phase 5): media chưa nối UI — bỏ khi nối xong
 pub trait Backend {
     /// Kênh sự kiện mới cho một người nghe.
     fn events(&self) -> UnboundedReceiver<AppEvent>;
@@ -155,6 +158,35 @@ pub trait Backend {
         let _ = failed;
         Box::pin(async { Err("chưa hỗ trợ".into()) })
     }
+    // ---------------------------------------------------------------- media (Phase 5)
+
+    /// Gửi ảnh/tệp (mỗi tệp một tin; ảnh gửi kiểu ảnh, còn lại kiểu tệp). Hiện ngay bản
+    /// "đang gửi" (qua `AppEvent::MessageUpserted`), trả các tin đã gửi.
+    fn send_files(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        files: Vec<OutgoingFile>,
+    ) -> BoxFut<'_, BResult<Vec<Message>>> {
+        let _ = (thread_id, kind, files);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Gửi sticker.
+    fn send_sticker(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        sticker: StickerInfo,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let _ = (thread_id, kind, sticker);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Tìm sticker theo từ khoá (vd "haha", "yêu"); rỗng → bộ gợi ý mặc định.
+    fn search_stickers(&self, keyword: &str) -> BoxFut<'_, BResult<Vec<StickerInfo>>> {
+        let _ = keyword;
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// Chuyển tiếp tin chữ tới 1–5 hội thoại cùng loại; trả số hội thoại gửi thành công.
     fn forward_text(
         &self,

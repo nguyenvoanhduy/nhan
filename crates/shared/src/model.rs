@@ -104,6 +104,45 @@ pub enum Content {
     },
 }
 
+/// Sticker để chọn / gửi (`getStickersDetail` của Zalo).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StickerInfo {
+    pub id: u64,
+    pub category_id: u64,
+    /// `type` của Zalo (cần khi gửi).
+    pub kind: i64,
+    /// Ảnh tĩnh / động để hiển thị.
+    pub url: Option<String>,
+}
+
+/// Tệp người dùng chọn để gửi (ảnh → gửi dạng ảnh; còn lại → gửi dạng tệp).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutgoingFile {
+    pub name: String,
+    pub bytes: Vec<u8>,
+    /// MIME nếu biết (vd "image/png"); không có thì đoán theo đuôi tên.
+    pub mime: Option<String>,
+}
+
+impl OutgoingFile {
+    /// Là ảnh (gửi kiểu ảnh)?
+    pub fn is_image(&self) -> bool {
+        if let Some(m) = &self.mime {
+            return m.starts_with("image/") && m != "image/svg+xml";
+        }
+        let ext = self
+            .name
+            .rsplit('.')
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        matches!(
+            ext.as_str(),
+            "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp"
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Reaction {
     pub emoji: String,
