@@ -625,6 +625,35 @@ impl Core {
     }
 }
 
+/// Phân loại lỗi cho giao diện (crate `app` không phụ thuộc trực tiếp `zproto`).
+impl Error {
+    /// Mã QR đã hết hạn — tạo mã mới.
+    pub fn is_qr_expired(&self) -> bool {
+        matches!(self, Error::Zalo(zproto::Error::QrExpired))
+    }
+
+    /// Người dùng từ chối đăng nhập trên điện thoại.
+    pub fn is_qr_declined(&self) -> bool {
+        matches!(self, Error::Zalo(zproto::Error::QrDeclined))
+    }
+
+    /// Lỗi mạng / WebSocket (thường thử lại được).
+    pub fn is_network(&self) -> bool {
+        matches!(
+            self,
+            Error::Zalo(zproto::Error::Http(_) | zproto::Error::WebSocket(_))
+        )
+    }
+
+    /// Đăng nhập thất bại hoặc phiên không còn hiệu lực.
+    pub fn is_auth(&self) -> bool {
+        matches!(
+            self,
+            Error::NotLoggedIn | Error::Zalo(zproto::Error::Login(_) | zproto::Error::NotLoggedIn)
+        )
+    }
+}
+
 /// Tạo dòng hội thoại nếu chưa có (không ghi đè ghim/tắt thông báo/chưa đọc).
 fn ensure_thread(s: &Store, id: &str, kind: ThreadKind) -> Result<()> {
     if s.thread_meta(id)?.is_none() {

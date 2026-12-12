@@ -1,77 +1,512 @@
-//! RealBackend: nối nhan-core (desktop) (stub — Phase 4 đang làm).
+//! RealBackend: nối `nhan-core` (Zalo thật) cho bản desktop.
+//!
+//! - Có runtime tokio riêng (đa luồng, 2 worker) — không phụ thuộc executor của Dioxus. Mọi hàm
+//!   async của `Core` chạy bằng `rt.spawn(..)`; kết quả về luồng UI qua `oneshot`, bọc trong
+//!   `BoxFut` (không cần `Send`).
+//! - Hàm đọc (`conversations`, `messages`, ...) gọi thẳng `Core` (đồng bộ, Store sau Mutex).
+//! - Lỗi được diễn đạt bằng tiếng Việt, không chứa cookie/token/khoá.
+//!
+//! ## Thư mục dữ liệu
+//! Mặc định: `Core::open_default()` (thư mục dữ liệu của hệ điều hành, keyring service `nhan`).
+//! Khi phát triển có thể dùng biến môi trường:
+//! - `NHAN_DATA_DIR`: thư mục chứa `nhan.db`, `session.bin`, `media/` (vd
+//!   `%LOCALAPPDATA%\Nhan\dev\core`).
+//! - `NHAN_KEYRING_SERVICE`: tên service trong keyring (mặc định `nhan`; chỉ dùng khi đã đặt
+//!   `NHAN_DATA_DIR`), vd `nhan-dev-core`.
 
-use futures_channel::mpsc::UnboundedReceiver;
+use std::future::Future;
+use std::path::Path;
+
+use futures_channel::mpsc::{self, UnboundedReceiver};
+use futures_channel::oneshot;
+use futures_util::StreamExt;
+use nhan_core::paths::AppPaths;
+use nhan_core::ratelimit::RateLimiter;
+use nhan_core::session::SessionStore;
+use nhan_core::store::{MessageCursor, Store};
+use nhan_core::{Core, QrEvent};
 use shared::model::{Conversation, Group, Message, ThreadKind, User};
+use tokio::runtime::{Handle, Runtime};
+use tokio::sync::broadcast::error::RecvError;
+use tokio::task::AbortHandle;
 
 use super::{AppEvent, BResult, Backend, BoxFut, Cursor, QrError, QrStatus};
 
-const TODO: &str = "chưa làm";
+/// Biến môi trường: thư mục dữ liệu thay cho mặc định (dùng khi phát triển).
+pub const ENV_DATA_DIR: &str = "NHAN_DATA_DIR";
+/// Biến môi trường: keyring service đi kèm `NHAN_DATA_DIR`.
+pub const ENV_KEYRING_SERVICE: &str = "NHAN_KEYRING_SERVICE";
+/// Keyring service mặc định (trùng với `nhan-core`).
+const DEFAULT_KEYRING_SERVICE: &str = "nhan";
 
-#[derive(Default)]
-pub struct RealBackend;
+const TASK_CANCELLED: &str = "Tác vụ nền bị dừng giữa chừng. Hãy thử lại.";
 
-impl RealBackend {
-    pub fn new() -> Self {
-        Self
+/// Runtime tokio + `Core` đã mở.
+struct Engine {
+    /// `Option` để `Drop` lấy ra và tắt không chặn luồng UI.
+    rt: Option<Runtime>,
+    core: Core,
+}
+
+impl Engine {
+    fn handle(&self) -> &Handle {
+        self.rt
+            .as_ref()
+            .expect("runtime chỉ bị lấy ra khi drop")
+            .handle()
     }
 }
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        if let Some(rt) = self.rt.take() {
+            // Không chờ các tác vụ (WebSocket...) kết thúc; tránh panic khi drop trong ngữ cảnh async.
+            rt.shutdown_background();
+        }
+    }
+}
+
+/// Backend dữ liệu thật (desktop).
+pub struct RealBackend {
+    /// `Err` = không mở được dữ liệu; `restore()` sẽ trả lỗi này để UI hiển thị.
+    engine: Result<Engine, String>,
+}
+
+impl Default for RealBackend {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RealBackend {
+    /// Mở dữ liệu: `NHAN_DATA_DIR` (+ `NHAN_KEYRING_SERVICE`) nếu có, nếu không thì thư mục
+    /// mặc định của hệ điều hành. Không panic khi lỗi.
+    pub fn new() -> Self {
+        match std::env::var_os(ENV_DATA_DIR).filter(|v| !v.is_empty()) {
+            Some(dir) => {
+                let service = std::env::var(ENV_KEYRING_SERVICE)
+                    .ok()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| DEFAULT_KEYRING_SERVICE.to_owned());
+                Self::with_data_dir(Path::new(&dir), &service)
+            }
+            None => Self::build(|| Core::open_default().map_err(|e| open_error(&e))),
+        }
+    }
+
+    /// Dữ liệu ở `dir`, phiên lưu với keyring service `service` (phát triển / chế độ portable).
+    pub fn with_data_dir(dir: &Path, service: &str) -> Self {
+        Self::build(|| {
+            let paths = AppPaths::at(dir);
+            paths.ensure().map_err(|e| open_error(&e))?;
+            let store = Store::open(&paths.db_path).map_err(|e| open_error(&e))?;
+            Ok(Core::with_parts(
+                store,
+                SessionStore::new(&paths, service),
+                RateLimiter::default(),
+            ))
+        })
+    }
+
+    fn build(open_core: impl FnOnce() -> Result<Core, String>) -> Self {
+        let engine = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("nhan-core")
+            .enable_all()
+            .build()
+            .map_err(|e| format!("Không khởi động được bộ chạy nền: {e}"))
+            .and_then(|rt| {
+                // Store/Core có thể cần runtime khi khởi tạo trong tương lai → vào ngữ cảnh rt.
+                let core = {
+                    let _guard = rt.enter();
+                    open_core()
+                };
+                match core {
+                    Ok(core) => Ok(Engine { rt: Some(rt), core }),
+                    Err(e) => {
+                        rt.shutdown_background();
+                        Err(e)
+                    }
+                }
+            });
+        Self { engine }
+    }
+
+    /// Lỗi mở dữ liệu (nếu có).
+    pub fn open_error(&self) -> Option<&str> {
+        self.engine.as_ref().err().map(String::as_str)
+    }
+
+    fn core(&self) -> BResult<&Core> {
+        self.engine.as_ref().map(|e| &e.core).map_err(Clone::clone)
+    }
+
+    /// Chạy `f(core)` trên runtime nền, trả kết quả về UI. Tác vụ vẫn chạy tiếp nếu UI bỏ
+    /// future (vd tin đang gửi vẫn được gửi xong).
+    fn run<T, F>(&self, f: impl FnOnce(Core) -> F) -> BoxFut<'_, BResult<T>>
+    where
+        T: Send + 'static,
+        F: Future<Output = BResult<T>> + Send + 'static,
+    {
+        let engine = match &self.engine {
+            Ok(e) => e,
+            Err(e) => {
+                let e = e.clone();
+                return Box::pin(async move { Err(e) });
+            }
+        };
+        let (tx, rx) = oneshot::channel();
+        let fut = f(engine.core.clone());
+        engine.handle().spawn(async move {
+            let _ = tx.send(fut.await);
+        });
+        Box::pin(async move { rx.await.unwrap_or_else(|_| Err(TASK_CANCELLED.to_owned())) })
+    }
+}
+
+/// Huỷ tác vụ nền khi future phía UI bị bỏ.
+struct AbortOnDrop(AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+fn open_error(e: &nhan_core::Error) -> String {
+    format!("Không mở được dữ liệu của Nhắn: {}", friendly(e))
+}
+
+/// Viết hoa chữ cái đầu.
+fn capitalize(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(c) => c.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// Lỗi của lõi → câu tiếng Việt cho người dùng. Các thông báo lỗi trong `nhan-core`/`zproto`
+/// không chứa cookie/token/khoá (URL đã bị bỏ khỏi lỗi HTTP).
+fn friendly(e: &nhan_core::Error) -> String {
+    use nhan_core::Error as E;
+    if e.is_network() {
+        return "Không kết nối được tới Zalo. Hãy kiểm tra mạng rồi thử lại.".to_owned();
+    }
+    if e.is_qr_expired() {
+        return "Mã QR đã hết hạn. Hãy tạo mã mới.".to_owned();
+    }
+    if e.is_qr_declined() {
+        return "Đăng nhập đã bị từ chối trên điện thoại.".to_owned();
+    }
+    match e {
+        E::NotLoggedIn => "Chưa đăng nhập. Hãy đăng nhập bằng mã QR.".to_owned(),
+        _ if e.is_auth() => format!(
+            "Phiên đăng nhập không còn hiệu lực — hãy đăng nhập lại bằng mã QR. ({})",
+            capitalize(&e.to_string())
+        ),
+        E::Db(_) => format!("Lỗi cơ sở dữ liệu trên máy ({e})."),
+        E::Keyring(_) => format!("Không dùng được kho khoá của hệ điều hành ({e})."),
+        E::Io(_) => format!("Lỗi đọc/ghi tệp trên máy ({e})."),
+        E::Data(m) => format!("{}.", capitalize(m)),
+        E::Zalo(_) => format!("{}.", capitalize(&e.to_string())),
+    }
+}
+
+fn qr_status(ev: QrEvent) -> QrStatus {
+    match ev {
+        QrEvent::Generated { png } => QrStatus::Image(png),
+        QrEvent::Scanned { display_name, .. } => QrStatus::Scanned { name: display_name },
+        QrEvent::Confirmed => QrStatus::Confirmed,
+    }
+}
+
+fn qr_error(e: &nhan_core::Error) -> QrError {
+    if e.is_qr_expired() {
+        QrError::Expired
+    } else if e.is_qr_declined() {
+        QrError::Declined
+    } else {
+        QrError::Other(friendly(e))
+    }
+}
+
 impl Backend for RealBackend {
     fn events(&self) -> UnboundedReceiver<AppEvent> {
-        futures_channel::mpsc::unbounded().1
+        let (tx, rx) = mpsc::unbounded();
+        let Ok(engine) = &self.engine else {
+            // Không có lõi: kênh đóng ngay (tx bị drop).
+            return rx;
+        };
+        // Đăng ký ngay (đồng bộ) để không lỡ sự kiện phát ra trước khi tác vụ kịp chạy.
+        let mut sub = engine.core.subscribe();
+        engine.handle().spawn(async move {
+            loop {
+                let ev = match sub.recv().await {
+                    Ok(ev) => ev,
+                    // Bị tụt lại (UI chậm): báo đọc lại danh sách thay cho các sự kiện đã mất.
+                    Err(RecvError::Lagged(_)) => AppEvent::ConversationsChanged,
+                    Err(RecvError::Closed) => break,
+                };
+                if tx.unbounded_send(ev).is_err() {
+                    break; // người nghe đã bỏ kênh
+                }
+            }
+        });
+        rx
     }
+
+    // ---------------------------------------------------------------- phiên
+
     fn restore(&self) -> BoxFut<'_, BResult<bool>> {
-        Box::pin(async { Ok(false) })
+        self.run(|core| async move { core.restore().await.map_err(|e| friendly(&e)) })
     }
-    fn login_qr(&self, _on_status: Box<dyn FnMut(QrStatus)>) -> BoxFut<'_, Result<(), QrError>> {
-        Box::pin(async { Err(QrError::Other(TODO.into())) })
+
+    fn login_qr(&self, mut on_status: Box<dyn FnMut(QrStatus)>) -> BoxFut<'_, Result<(), QrError>> {
+        let engine = match &self.engine {
+            Ok(e) => e,
+            Err(e) => {
+                let e = e.clone();
+                return Box::pin(async move { Err(QrError::Other(e)) });
+            }
+        };
+        let (status_tx, mut status_rx) = mpsc::unbounded::<QrStatus>();
+        let (done_tx, done_rx) = oneshot::channel();
+        let core = engine.core.clone();
+        let task = engine.handle().spawn(async move {
+            // Closure giữ `status_tx`; nó bị drop khi bước QR xong → kênh trạng thái đóng
+            // trước khi có kết quả cuối, nên UI nhận đủ mọi trạng thái theo thứ tự.
+            let r = core
+                .login_qr(move |ev| {
+                    let _ = status_tx.unbounded_send(qr_status(ev));
+                })
+                .await;
+            let _ = done_tx.send(r.map_err(|e| qr_error(&e)));
+        });
+        // UI bỏ màn QR (drop future) → dừng hỏi máy chủ.
+        let abort = AbortOnDrop(task.abort_handle());
+        Box::pin(async move {
+            let _abort = abort;
+            while let Some(st) = status_rx.next().await {
+                on_status(st);
+            }
+            done_rx
+                .await
+                .unwrap_or_else(|_| Err(QrError::Other(TASK_CANCELLED.to_owned())))
+        })
     }
-    fn logout(&self, _wipe_data: bool) -> BoxFut<'_, BResult<()>> {
-        Box::pin(async { Ok(()) })
+
+    fn logout(&self, wipe_data: bool) -> BoxFut<'_, BResult<()>> {
+        self.run(move |core| async move { core.logout(wipe_data).await.map_err(|e| friendly(&e)) })
     }
+
     fn own_id(&self) -> Option<String> {
-        None
+        self.core().ok()?.own_id()
     }
+
+    // ---------------------------------------------------------------- đọc (cục bộ)
+
     fn conversations(&self) -> BResult<Vec<Conversation>> {
-        Ok(Vec::new())
+        self.core()?.conversations().map_err(|e| friendly(&e))
     }
-    fn messages(&self, _t: &str, _b: Option<&Cursor>, _l: usize) -> BResult<Vec<Message>> {
-        Ok(Vec::new())
+
+    fn messages(
+        &self,
+        thread_id: &str,
+        before: Option<&Cursor>,
+        limit: usize,
+    ) -> BResult<Vec<Message>> {
+        let cursor = before.map(|c| MessageCursor {
+            sent_at: c.sent_at,
+            id: c.id.clone(),
+        });
+        self.core()?
+            .messages(thread_id, cursor.as_ref(), limit)
+            .map_err(|e| friendly(&e))
     }
-    fn user(&self, _id: &str) -> Option<User> {
-        None
+
+    fn user(&self, id: &str) -> Option<User> {
+        self.core().ok()?.with_store(|s| s.user(id)).ok().flatten()
     }
+
     fn friends(&self) -> BResult<Vec<User>> {
-        Ok(Vec::new())
+        self.core()?.friends().map_err(|e| friendly(&e))
     }
+
     fn groups(&self) -> BResult<Vec<Group>> {
-        Ok(Vec::new())
+        self.core()?.groups().map_err(|e| friendly(&e))
     }
-    fn search(&self, _q: &str, _l: usize) -> BResult<Vec<Message>> {
-        Ok(Vec::new())
+
+    fn search(&self, query: &str, limit: usize) -> BResult<Vec<Message>> {
+        self.core()?.search(query, limit).map_err(|e| friendly(&e))
     }
-    fn set_open_thread(&self, _t: Option<&str>) {}
+
+    fn set_open_thread(&self, thread_id: Option<&str>) {
+        if let Ok(core) = self.core() {
+            // Lỗi đánh dấu đã đọc không ảnh hưởng việc mở hội thoại.
+            let _ = core.set_open_thread(thread_id);
+        }
+    }
+
+    // ---------------------------------------------------------------- hành động (mạng)
+
     fn send_text(
         &self,
-        _t: &str,
-        _k: ThreadKind,
-        _x: &str,
-        _q: Option<Message>,
+        thread_id: &str,
+        kind: ThreadKind,
+        text: &str,
+        quote: Option<Message>,
     ) -> BoxFut<'_, BResult<Message>> {
-        Box::pin(async { Err(TODO.into()) })
+        let (thread_id, text) = (thread_id.to_owned(), text.to_owned());
+        self.run(move |core| async move {
+            core.send_text(&thread_id, kind, &text, quote.as_ref())
+                .await
+                .map_err(|e| friendly(&e))
+        })
     }
-    fn react(&self, _m: Message, _e: &str) -> BoxFut<'_, BResult<()>> {
-        Box::pin(async { Err(TODO.into()) })
+
+    fn react(&self, msg: Message, emoji: &str) -> BoxFut<'_, BResult<()>> {
+        let emoji = emoji.to_owned();
+        self.run(
+            move |core| async move { core.react(&msg, &emoji).await.map_err(|e| friendly(&e)) },
+        )
     }
-    fn recall(&self, _m: Message) -> BoxFut<'_, BResult<()>> {
-        Box::pin(async { Err(TODO.into()) })
+
+    fn recall(&self, msg: Message) -> BoxFut<'_, BResult<()>> {
+        self.run(move |core| async move { core.recall(&msg).await.map_err(|e| friendly(&e)) })
     }
-    fn delete_for_me(&self, _m: Message) -> BoxFut<'_, BResult<()>> {
-        Box::pin(async { Err(TODO.into()) })
+
+    fn delete_for_me(&self, msg: Message) -> BoxFut<'_, BResult<()>> {
+        self.run(
+            move |core| async move { core.delete_for_me(&msg).await.map_err(|e| friendly(&e)) },
+        )
     }
-    fn send_typing(&self, _t: &str, _k: ThreadKind) -> BoxFut<'_, BResult<()>> {
-        Box::pin(async { Ok(()) })
+
+    fn send_typing(&self, thread_id: &str, kind: ThreadKind) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run(move |core| async move {
+            core.send_typing(&thread_id, kind)
+                .await
+                .map_err(|e| friendly(&e))
+        })
     }
-    fn set_pinned(&self, _t: &str, _k: ThreadKind, _p: bool) -> BoxFut<'_, BResult<()>> {
-        Box::pin(async { Err(TODO.into()) })
+
+    fn set_pinned(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        pinned: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run(move |core| async move {
+            core.set_pinned(&thread_id, kind, pinned)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_error_is_reported_not_panicking() {
+        // Đường dẫn DB là một thư mục → Store::open lỗi.
+        let dir = std::env::temp_dir().join(format!("nhan-real-test-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join(nhan_core::paths::DB_FILE)).unwrap();
+        let b = RealBackend::with_data_dir(&dir, "nhan-test-unused");
+        assert!(b.open_error().is_some());
+        assert!(b.conversations().is_err());
+        assert!(b.own_id().is_none());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        assert!(rt.block_on(b.restore()).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reads_on_empty_store() {
+        let dir = std::env::temp_dir().join(format!("nhan-real-empty-{}", std::process::id()));
+        let b = RealBackend::with_data_dir(&dir, "nhan-test-unused");
+        assert!(b.open_error().is_none());
+        assert!(b.conversations().unwrap().is_empty());
+        assert!(b.messages("x", None, 10).unwrap().is_empty());
+        assert!(b.user("x").is_none());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        // Chưa đăng nhập → hành động mạng trả lỗi thân thiện, không panic.
+        let err = rt
+            .block_on(b.send_typing("x", ThreadKind::User))
+            .unwrap_err();
+        assert!(err.contains("Chưa đăng nhập"));
+        drop(b);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Live (tài khoản phụ): khôi phục phiên dev ở `%LOCALAPPDATA%\Nhan\dev\core` (keyring
+    /// `nhan-dev-core`, tạo bằng `cargo run -p nhan-core --example restart`), chờ realtime,
+    /// in số lượng. Không gửi tin, không in tên/nội dung/khoá.
+    ///
+    /// ```text
+    /// cargo test -p app --no-default-features --features desktop -- --ignored --nocapture
+    /// ```
+    #[test]
+    #[ignore = "live: cần phiên dev của tài khoản phụ"]
+    fn live_restore_smoke() {
+        use shared::event::ConnectionState;
+        use std::time::{Duration, Instant};
+
+        let local = std::env::var_os("LOCALAPPDATA").expect("LOCALAPPDATA");
+        let dir = Path::new(&local).join("Nhan").join("dev").join("core");
+        let b = RealBackend::with_data_dir(&dir, "nhan-dev-core");
+        assert!(b.open_error().is_none(), "{:?}", b.open_error());
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let mut events = b.events();
+        let t = Instant::now();
+        let restored = rt.block_on(b.restore()).expect("restore");
+        assert!(restored, "không có phiên lưu");
+        println!("khôi phục phiên OK sau {:?}", t.elapsed());
+
+        let (mut online, mut synced, mut n_events) = (false, false, 0usize);
+        // `timeout` phải được tạo bên trong runtime (cần reactor thời gian).
+        let wait = async {
+            while let Some(ev) = events.next().await {
+                n_events += 1;
+                match ev {
+                    AppEvent::Connection(ConnectionState::Online) => online = true,
+                    AppEvent::Connection(ConnectionState::Kicked) => {
+                        println!("bị đá: đang mở Zalo Web khác");
+                        break;
+                    }
+                    AppEvent::SyncFinished => synced = true,
+                    _ => {}
+                }
+                if online && synced {
+                    break;
+                }
+            }
+        };
+        let _ = rt.block_on(async { tokio::time::timeout(Duration::from_secs(60), wait).await });
+        let convs = b.conversations().expect("conversations");
+        let msgs: usize = convs
+            .iter()
+            .map(|c| b.messages(&c.id, None, 1000).map(|m| m.len()).unwrap_or(0))
+            .sum();
+        println!(
+            "realtime={online} đồng_bộ={synced} sự_kiện={n_events} có_own_id={} hội_thoại={} tin={} bạn_bè={} nhóm={}",
+            b.own_id().is_some(),
+            convs.len(),
+            msgs,
+            b.friends().map(|v| v.len()).unwrap_or(0),
+            b.groups().map(|v| v.len()).unwrap_or(0),
+        );
+        assert!(online, "không lên được trạng thái Online");
     }
 }
