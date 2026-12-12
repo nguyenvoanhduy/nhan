@@ -1,9 +1,33 @@
 //! `nhan-core` — logic ứng dụng Nhắn, nằm giữa `zproto` (giao thức) và `app` (giao diện).
 //!
 //! Trách nhiệm (xem PLAN.md):
-//! - Lưu và khôi phục phiên đăng nhập (cookie, imei, secret) qua OS keyring.
-//! - Cache cục bộ (SQLite + FTS5) cho hội thoại, tin nhắn, danh bạ.
-//! - Chuyển kiểu thô của `zproto` sang `shared::model`.
-//! - Phát luồng sự kiện cho giao diện.
+//! - `session`: lưu và khôi phục phiên đăng nhập (file mã hoá, khoá trong OS keyring).
+//! - `store`: cache cục bộ SQLite + FTS5 cho hội thoại, tin nhắn, danh bạ, nhóm.
+//! - `mapping`: chuyển kiểu thô của `zproto` sang `shared::model`.
+//! - `paths`: thư mục dữ liệu của ứng dụng.
+//! - (sau) `sync`, `EventBus`, giới hạn tốc độ gửi.
+
+pub mod mapping;
+pub mod paths;
+pub mod session;
+pub mod store;
 
 pub use shared::model;
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Zalo(#[from] zproto::Error),
+    #[error("CSDL: {0}")]
+    Db(#[from] rusqlite::Error),
+    #[error("keyring: {0}")]
+    Keyring(String),
+    #[error("I/O: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("dữ liệu: {0}")]
+    Data(String),
+    #[error("chưa đăng nhập")]
+    NotLoggedIn,
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
