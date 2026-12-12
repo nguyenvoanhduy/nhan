@@ -8,9 +8,10 @@
 //! - `#qr-expired`  — lần đầu mã hết hạn (bấm "Tạo mã mới" để thử lại).
 //! - `#qr-declined` — lần đầu người dùng từ chối trên điện thoại.
 //! - `#qr-error`    — lần đầu lỗi mạng.
-//! - `#kicked` / `#offline` — sau khi vào app, giả lập bị đá / mất kết nối.
+//! - `#kicked` / `#offline` — sau khi vào app, giả lập bị đá / mất kết nối (tự thử lại).
+//! - `#offline-hard` — mất kết nối hẳn (`retry_in: None`, hiện nút "Kết nối lại").
 //!
-//! Gửi tin chứa `/loi` để giả lập gửi lỗi. Mỗi tin gửi thành công sẽ được "người kia" trả lời
+//! Gửi tin chứa `/loi` để giả lập gửi lỗi ("Gửi lại" thì luôn thành công). Mỗi tin gửi thành công sẽ được "người kia" trả lời
 //! (có sự kiện đang soạn tin trước).
 
 #![cfg_attr(feature = "desktop", allow(dead_code))]
@@ -26,7 +27,8 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::document;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use shared::model::{
-    Content, Conversation, Group, Message, Reaction, SendStatus, ThreadKind, User,
+    Content, Conversation, Group, Mention, Message, QuotePreview, Reaction, SendStatus, ThreadKind,
+    User,
 };
 
 use self::data::{ME, ME_NAME, Thread};
@@ -34,6 +36,8 @@ use super::{AppEvent, BResult, Backend, BoxFut, ConnectionState, Cursor, QrError
 use crate::util::{fold, now, sleep};
 
 const SESSION_KEY: &str = "nhan.mock.session";
+/// Giống giới hạn của `nhan-core` (chống spam).
+const MAX_FORWARD: usize = 5;
 
 pub struct MockBackend {
     inner: Rc<Inner>,
@@ -131,12 +135,86 @@ impl Inner {
         if self.flag("kicked") {
             sleep(1500).await;
             self.emit(AppEvent::Connection(ConnectionState::Kicked));
+        } else if self.flag("offline-hard") {
+            sleep(1500).await;
+            self.emit(AppEvent::Connection(ConnectionState::Offline {
+                retry_in: None,
+            }));
         } else if self.flag("offline") {
             sleep(1500).await;
             self.emit(AppEvent::Connection(ConnectionState::Offline {
                 retry_in: Some(Duration::from_secs(8)),
             }));
         }
+    }
+
+    fn find_msg(&self, id: &str) -> Option<Message> {
+        let threads = self.threads.borrow();
+        threads
+            .iter()
+            .flat_map(|t| t.msgs.iter())
+            .find(|m| m.id == id)
+            .cloned()
+    }
+
+    /// Gửi tin chữ (giả): tin "đang gửi" → ~0,45 s → xác nhận (hoặc lỗi nếu `may_fail` và có `/loi`).
+    async fn send(
+        self: Rc<Self>,
+        thread_id: String,
+        kind: ThreadKind,
+        text: String,
+        quote: Option<QuotePreview>,
+        mentions: Vec<Mention>,
+        may_fail: bool,
+    ) -> BResult<Message> {
+        let n = self.next();
+        let local_id = format!("local-{n}");
+        let pending = Message {
+            id: local_id.clone(),
+            client_id: format!("cl{n}"),
+            thread_id: thread_id.clone(),
+            thread_kind: kind,
+            sender_id: ME.into(),
+            sender_name: Some(ME_NAME.into()),
+            is_self: true,
+            content: Content::Text { text: text.clone() },
+            quote,
+            mentions,
+            reactions: Vec::new(),
+            recalled: false,
+            status: SendStatus::Pending,
+            sent_at: now(),
+        };
+        self.push(pending.clone());
+        self.emit(AppEvent::MessageUpserted(Box::new(pending)));
+        self.emit(AppEvent::ConversationsChanged);
+        sleep(450).await;
+
+        if may_fail && text.contains("/loi") {
+            let failed = self.with_msg(&thread_id, &local_id, |m| {
+                m.status = SendStatus::Failed;
+                m.clone()
+            });
+            if let Some(m) = failed {
+                self.emit(AppEvent::MessageUpserted(Box::new(m)));
+            }
+            return Err("Không gửi được tin nhắn (giả lập lỗi mạng)".into());
+        }
+
+        let sent = self
+            .with_msg(&thread_id, &local_id, |m| {
+                m.id = format!("m{n}");
+                m.status = SendStatus::Sent;
+                m.clone()
+            })
+            .ok_or_else(|| "Hội thoại không tồn tại".to_string())?;
+        self.emit(AppEvent::MessageConfirmed {
+            thread_id: thread_id.clone(),
+            local_id,
+            message: Box::new(sent.clone()),
+        });
+        spawn_forever(self.clone().auto_reply(thread_id, kind, text));
+        Ok(sent)
     }
 
     /// "Người kia" đang soạn rồi trả lời.
@@ -391,59 +469,7 @@ impl Backend for MockBackend {
         text: &str,
         quote: Option<Message>,
     ) -> BoxFut<'_, BResult<Message>> {
-        let inner = self.inner.clone();
-        let thread_id = thread_id.to_string();
-        let text = text.to_string();
-        Box::pin(async move {
-            let n = inner.next();
-            let local_id = format!("local-{n}");
-            let pending = Message {
-                id: local_id.clone(),
-                client_id: format!("cl{n}"),
-                thread_id: thread_id.clone(),
-                thread_kind: kind,
-                sender_id: ME.into(),
-                sender_name: Some(ME_NAME.into()),
-                is_self: true,
-                content: Content::Text { text: text.clone() },
-                quote: quote.as_ref().map(data::quote_of),
-                mentions: Vec::new(),
-                reactions: Vec::new(),
-                recalled: false,
-                status: SendStatus::Pending,
-                sent_at: now(),
-            };
-            inner.push(pending.clone());
-            inner.emit(AppEvent::MessageUpserted(Box::new(pending.clone())));
-            inner.emit(AppEvent::ConversationsChanged);
-            sleep(450).await;
-
-            if text.contains("/loi") {
-                let failed = inner.with_msg(&thread_id, &local_id, |m| {
-                    m.status = SendStatus::Failed;
-                    m.clone()
-                });
-                if let Some(m) = failed {
-                    inner.emit(AppEvent::MessageUpserted(Box::new(m)));
-                }
-                return Err("Không gửi được tin nhắn (giả lập lỗi mạng)".into());
-            }
-
-            let sent = inner
-                .with_msg(&thread_id, &local_id, |m| {
-                    m.id = format!("m{n}");
-                    m.status = SendStatus::Sent;
-                    m.clone()
-                })
-                .ok_or_else(|| "Hội thoại không tồn tại".to_string())?;
-            inner.emit(AppEvent::MessageConfirmed {
-                thread_id: thread_id.clone(),
-                local_id,
-                message: Box::new(sent.clone()),
-            });
-            spawn_forever(inner.clone().auto_reply(thread_id, kind, text));
-            Ok(sent)
-        })
+        self.send_message(thread_id, kind, text, quote, Vec::new())
     }
 
     fn react(&self, msg: Message, emoji: &str) -> BoxFut<'_, BResult<()>> {
@@ -530,6 +556,175 @@ impl Backend for MockBackend {
             }
             inner.emit(AppEvent::ConversationsChanged);
             Ok(())
+        })
+    }
+
+    fn send_message(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        text: &str,
+        quote: Option<Message>,
+        mentions: Vec<Mention>,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let mentions = if kind == ThreadKind::Group {
+            mentions
+        } else {
+            Vec::new()
+        };
+        Box::pin(self.inner.clone().send(
+            thread_id.to_string(),
+            kind,
+            text.to_string(),
+            quote.as_ref().map(data::quote_of),
+            mentions,
+            true,
+        ))
+    }
+
+    fn message(&self, message_id: &str) -> Option<Message> {
+        self.inner.find_msg(message_id)
+    }
+
+    fn reconnect(&self) -> BResult<()> {
+        let inner = self.inner.clone();
+        inner.emit(AppEvent::Connection(ConnectionState::Connecting));
+        spawn_forever(async move {
+            sleep(900).await;
+            inner.emit(AppEvent::Connection(ConnectionState::Online));
+        });
+        Ok(())
+    }
+
+    fn set_muted(
+        &self,
+        thread_id: &str,
+        _kind: ThreadKind,
+        muted: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let inner = self.inner.clone();
+        let thread_id = thread_id.to_string();
+        Box::pin(async move {
+            sleep(150).await;
+            {
+                let mut threads = inner.threads.borrow_mut();
+                let t = threads
+                    .iter_mut()
+                    .find(|t| t.conv.id == thread_id)
+                    .ok_or_else(|| "Hội thoại không tồn tại".to_string())?;
+                t.conv.muted = muted;
+            }
+            inner.emit(AppEvent::ConversationsChanged);
+            Ok(())
+        })
+    }
+
+    fn mark_seen(&self, thread_id: &str) -> BoxFut<'_, BResult<()>> {
+        let inner = self.inner.clone();
+        let thread_id = thread_id.to_string();
+        Box::pin(async move {
+            let changed = {
+                let mut threads = inner.threads.borrow_mut();
+                match threads.iter_mut().find(|t| t.conv.id == thread_id) {
+                    Some(t) if t.conv.unread_count > 0 => {
+                        t.conv.unread_count = 0;
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            // Đếm số lần gọi để e2e kiểm tra không gọi dồn dập.
+            let _ = document::eval(&format!(
+                "const s = (window.__nhanSeen = window.__nhanSeen || {{}}); \
+                 s['{thread_id}'] = (s['{thread_id}'] || 0) + 1;"
+            ));
+            if changed {
+                inner.emit(AppEvent::ConversationsChanged);
+            }
+            Ok(())
+        })
+    }
+
+    fn resend(&self, failed: Message) -> BoxFut<'_, BResult<Message>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            if failed.status != SendStatus::Failed {
+                return Err("Chỉ gửi lại được tin bị lỗi".into());
+            }
+            let Content::Text { text } = failed.content.clone() else {
+                return Err("Chỉ gửi lại được tin chữ".into());
+            };
+            {
+                let mut threads = inner.threads.borrow_mut();
+                if let Some(t) = threads.iter_mut().find(|t| t.conv.id == failed.thread_id) {
+                    t.msgs.retain(|m| m.id != failed.id);
+                }
+            }
+            inner.emit(AppEvent::MessageDeleted {
+                thread_id: failed.thread_id.clone(),
+                message_id: failed.id.clone(),
+            });
+            inner
+                .send(
+                    failed.thread_id,
+                    failed.thread_kind,
+                    text,
+                    failed.quote,
+                    failed.mentions,
+                    false,
+                )
+                .await
+        })
+    }
+
+    fn forward_text(
+        &self,
+        msg: Message,
+        targets: Vec<String>,
+        kind: ThreadKind,
+    ) -> BoxFut<'_, BResult<usize>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            let Content::Text { text } = &msg.content else {
+                return Err("Hiện chỉ chuyển tiếp được tin chữ".into());
+            };
+            if targets.is_empty() || targets.len() > MAX_FORWARD {
+                return Err(format!("Chọn từ 1 tới {MAX_FORWARD} hội thoại"));
+            }
+            sleep(500).await;
+            let mut ok = 0;
+            for target in targets {
+                let exists = inner
+                    .threads
+                    .borrow()
+                    .iter()
+                    .any(|t| t.conv.id == target && t.conv.kind == kind);
+                if !exists {
+                    continue;
+                }
+                let n = inner.next();
+                let m = Message {
+                    id: format!("f{n}"),
+                    client_id: format!("cf{n}"),
+                    thread_id: target,
+                    thread_kind: kind,
+                    sender_id: ME.into(),
+                    sender_name: Some(ME_NAME.into()),
+                    is_self: true,
+                    content: Content::Text { text: text.clone() },
+                    quote: None,
+                    mentions: Vec::new(),
+                    reactions: Vec::new(),
+                    recalled: false,
+                    status: SendStatus::Sent,
+                    sent_at: now(),
+                };
+                inner.push(m.clone());
+                inner.emit(AppEvent::MessageUpserted(Box::new(m)));
+                ok += 1;
+            }
+            inner.emit(AppEvent::ConversationsChanged);
+            Ok(ok)
         })
     }
 }

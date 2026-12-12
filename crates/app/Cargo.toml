@@ -13,6 +13,8 @@ futures-util = "0.3"
 # Chỉ bản desktop (dữ liệu thật):
 nhan-core = { path = "../core", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"], optional = true }
+# Thông báo hệ thống cho tin mới (chỉ desktop).
+notify-rust = { version = "4.11", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # OffsetDateTime::now_utc trên trình duyệt
@@ -23,4 +25,4 @@ default = ["web"]
 # Bản web: chỉ để phát triển giao diện với MockBackend (dữ liệu giả).
 web = ["dioxus/web"]
 # Bản desktop: RealBackend nối nhan-core (Zalo thật).
-desktop = ["dioxus/desktop", "dep:nhan-core", "dep:tokio"]
+desktop = ["dioxus/desktop", "dep:nhan-core", "dep:tokio", "dep:notify-rust"]

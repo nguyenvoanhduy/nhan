@@ -1,4 +1,6 @@
 mod backend;
+#[cfg(feature = "desktop")]
+mod desktop;
 mod icons;
 mod ui;
 mod util;
@@ -16,9 +18,10 @@ const WIDE_PX: f64 = 1280.0;
 fn main() {
     #[cfg(feature = "desktop")]
     {
-        use dioxus::desktop::{Config, LogicalSize, WindowBuilder};
+        use dioxus::desktop::{Config, LogicalSize, WindowBuilder, icon_from_memory};
         let window = WindowBuilder::new()
             .with_title("Nhắn")
+            .with_window_icon(icon_from_memory(desktop::ICON_PNG).ok())
             .with_inner_size(LogicalSize::new(1280.0, 800.0))
             .with_min_inner_size(LogicalSize::new(900.0, 600.0));
         dioxus::LaunchBuilder::desktop()
@@ -41,30 +44,46 @@ fn App() -> Element {
     });
 
     // Khởi động: đọc môi trường (múi giờ, bề rộng) → khôi phục phiên.
-    use_future(move || {
+    use_future({
         let backend = backend.clone();
-        async move {
-            let width = util::init_env().await;
-            let mut show_info = ui.show_info;
-            show_info.set(width >= WIDE_PX);
-            let mut phase = ui.phase;
-            match backend.restore().await {
-                Ok(true) => {
-                    ui.refresh_conversations();
-                    phase.set(Phase::Main);
-                }
-                Ok(false) => phase.set(Phase::NeedQr),
-                Err(e) => {
-                    phase.set(Phase::NeedQr);
-                    ui.toast(format!("Không khôi phục được phiên: {e}"));
+        move || {
+            let backend = backend.clone();
+            async move {
+                let width = util::init_env().await;
+                let mut show_info = ui.show_info;
+                show_info.set(width >= WIDE_PX);
+                let mut phase = ui.phase;
+                match backend.restore().await {
+                    Ok(true) => {
+                        ui.refresh_conversations();
+                        phase.set(Phase::Main);
+                    }
+                    Ok(false) => phase.set(Phase::NeedQr),
+                    Err(e) => {
+                        phase.set(Phase::NeedQr);
+                        ui.toast(format!("Không khôi phục được phiên: {e}"));
+                    }
                 }
             }
         }
     });
 
+    // Tổng tin chưa đọc (bỏ hội thoại tắt thông báo) → tiêu đề "Nhắn (N)" / tooltip khay.
+    let unread = use_memo(move || {
+        (ui.conv_rev)();
+        if (ui.phase)() == Phase::Main {
+            backend.total_unread()
+        } else {
+            0
+        }
+    });
+    #[cfg(feature = "desktop")]
+    desktop::use_desktop_shell(unread);
+    let title = ui::format::badge_title(unread());
+
     rsx! {
         document::Link { rel: "icon", href: ICON }
-        document::Title { "Nhắn" }
+        document::Title { "{title}" }
         document::Stylesheet { href: TAILWIND_CSS }
         div { class: "h-screen w-screen overflow-hidden bg-white font-sans text-gray-900 antialiased",
             match (ui.phase)() {

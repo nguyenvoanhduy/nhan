@@ -1,7 +1,7 @@
 //! Một dòng tin nhắn: ảnh đại diện, bong bóng, trích dẫn, reaction, trạng thái, thao tác khi rê chuột.
 
 use dioxus::prelude::*;
-use shared::model::{Content, Message};
+use shared::model::{Content, Message, SendStatus};
 
 use super::content::{MessageContent, is_bare};
 use crate::icons::{I, Icon};
@@ -32,6 +32,8 @@ pub fn Bubble(
     let backend = use_backend();
     let ui = use_ui();
     let mut menu = use_signal(|| false);
+    // Đang gửi lại tin lỗi (chặn bấm nhiều lần).
+    let mut sending = use_signal(|| false);
     let mut reply = reply;
     let own = backend.own_id();
     let mine = msg.is_self;
@@ -98,12 +100,41 @@ pub fn Bubble(
             });
         }
     };
+    let resend = {
+        let backend = backend.clone();
+        let msg = msg.clone();
+        move |_: MouseEvent| {
+            if *sending.peek() {
+                return;
+            }
+            sending.set(true);
+            let backend = backend.clone();
+            let msg = msg.clone();
+            // Chạy ở scope của App: bản lỗi bị xoá ngay khi gửi lại → bong bóng này biến mất,
+            // task thuộc nó sẽ bị huỷ giữa chừng.
+            ui.spawn_app(async move {
+                let res = backend.resend(msg).await;
+                // Bong bóng có thể đã bị gỡ (thành công) → signal không còn.
+                if let Ok(mut s) = sending.try_write() {
+                    *s = false;
+                }
+                if let Err(e) = res {
+                    ui.toast(format!("Gửi lại không thành công: {e}"));
+                }
+            });
+        }
+    };
     let copy_text = match &msg.content {
         Content::Text { text } if !msg.recalled => Some(text.clone()),
         _ => None,
     };
     let msg_for_reply = msg.clone();
-    let can_act = !msg.recalled && msg.status == shared::model::SendStatus::Sent;
+    let can_act = !msg.recalled && msg.status == SendStatus::Sent;
+    // Chỉ chuyển tiếp được tin chữ (giới hạn của `nhan-core`).
+    let can_forward = can_act && copy_text.is_some();
+    let can_resend = mine && msg.status == SendStatus::Failed && copy_text.is_some();
+    let msg_for_forward = msg.clone();
+    let mut forward = ui.forward;
 
     rsx! {
         if let Some(label) = day {
@@ -199,6 +230,16 @@ pub fn Bubble(
                                         },
                                     }
                                 }
+                                if can_forward {
+                                    MenuItem {
+                                        icon: I::Forward,
+                                        label: "Chuyển tiếp",
+                                        onclick: move |_| {
+                                            menu.set(false);
+                                            forward.set(Some(msg_for_forward.clone()));
+                                        },
+                                    }
+                                }
                                 if mine && can_act {
                                     MenuItem { icon: I::Undo, label: "Thu hồi", onclick: recall }
                                 }
@@ -208,7 +249,18 @@ pub fn Bubble(
                     }
                 }
                 if let Some(s) = status {
-                    StatusLine { status: s }
+                    div { class: "flex items-center gap-2",
+                        StatusLine { status: s }
+                        if can_resend && s == Status::Failed {
+                            button {
+                                class: "mt-1 flex items-center gap-1 rounded px-1 text-[11.5px] font-semibold text-primary hover:bg-[#e5efff]",
+                                title: "Gửi lại tin nhắn này",
+                                onclick: resend,
+                                Icon { name: I::Refresh, size: 12, stroke: 2.5 }
+                                "Gửi lại"
+                            }
+                        }
+                    }
                 }
             }
         }

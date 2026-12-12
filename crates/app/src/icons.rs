@@ -22,6 +22,8 @@ pub enum I {
     Bell,
     BellOff,
     Reply,
+    Forward,
+    AtSign,
     More,
     Trash,
     Undo,
@@ -140,6 +142,14 @@ pub fn Icon(
         I::Reply => rsx! {
             path { d: "m9 17-5-5 5-5" }
             path { d: "M20 18v-2a4 4 0 0 0-4-4H4" }
+        },
+        I::Forward => rsx! {
+            path { d: "m15 17 5-5-5-5" }
+            path { d: "M4 18v-2a4 4 0 0 1 4-4h12" }
+        },
+        I::AtSign => rsx! {
+            circle { cx: "12", cy: "12", r: "4" }
+            path { d: "M16 8v5a3 3 0 0 0 6 0v-1a10 10 0 1 0-4 8" }
         },
         I::More => rsx! {
             circle { cx: "12", cy: "12", r: "1" }

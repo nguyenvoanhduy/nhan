@@ -36,6 +36,22 @@ pub async fn init_env() -> f64 {
         .unwrap_or(1440.0)
 }
 
+/// Cửa sổ ứng dụng đang được focus (và hiện, không ẩn xuống khay)?
+pub async fn window_focused() -> bool {
+    #[cfg(feature = "desktop")]
+    {
+        let w = dioxus::desktop::window();
+        w.is_visible() && w.is_focused()
+    }
+    #[cfg(not(feature = "desktop"))]
+    {
+        document::eval("return document.hasFocus() && document.visibilityState === 'visible';")
+            .join::<bool>()
+            .await
+            .unwrap_or(true)
+    }
+}
+
 pub fn now() -> Timestamp {
     OffsetDateTime::now_utc()
 }

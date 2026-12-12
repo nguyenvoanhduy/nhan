@@ -1,0 +1,198 @@
+//! Tích hợp hệ điều hành cho bản desktop (feature `desktop`): thông báo tin mới, biểu tượng khay
+//! hệ thống (tray), số tin chưa đọc trên tiêu đề cửa sổ / tooltip khay.
+//!
+//! - Thông báo: crate `notify-rust` (Windows: toast WinRT; Linux: D-Bus; macOS: NSUserNotification).
+//! - Khay: `dioxus::desktop::trayicon` (crate `tray-icon` mà Dioxus đã kèm) — menu "Mở Nhắn" /
+//!   "Thoát". Khi tạo được khay, bấm nút đóng cửa sổ chỉ ẩn xuống khay (Nhắn vẫn nhận tin);
+//!   bấm trái vào biểu tượng khay để mở lại (Dioxus tự xử lý).
+
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+
+use dioxus::desktop::trayicon::menu::{Menu, MenuItem, PredefinedMenuItem};
+use dioxus::desktop::trayicon::{Icon as TrayImage, TrayIcon, TrayIconBuilder};
+use dioxus::desktop::{
+    WindowCloseBehaviour, icon_from_memory, use_tray_menu_event_handler, window,
+};
+use dioxus::prelude::*;
+use shared::model::{Message, SendStatus, ThreadKind};
+
+use crate::backend::SharedBackend;
+use crate::ui::format::{badge_title, preview_text};
+use crate::ui::{Phase, Ui};
+use crate::util::now_ms;
+
+/// Cài đặt (tạm, Phase 6 sẽ đưa vào màn Cài đặt): hiện nội dung tin trong thông báo hệ thống.
+/// `false` → chỉ báo "Bạn có tin nhắn mới" (riêng tư khi chia sẻ màn hình / máy dùng chung).
+pub const SHOW_PREVIEW_IN_NOTIFICATION: bool = true;
+
+/// Ảnh PNG của biểu tượng ứng dụng (khay hệ thống, cửa sổ).
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
+
+/// Tin cũ hơn thế này (đồng bộ lịch sử sau khi kết nối lại) thì không báo.
+const MAX_AGE_SECS: i64 = 120;
+/// Cùng một hội thoại: tối đa một thông báo mỗi khoảng này (tránh dồn dập khi nhóm sôi nổi).
+const PER_THREAD_GAP_MS: i64 = 1500;
+/// Số id tin đã báo được nhớ để không báo trùng.
+const REMEMBER: usize = 200;
+/// Độ dài tối đa phần nội dung trong thông báo (ký tự).
+const BODY_MAX_CHARS: usize = 140;
+
+const MENU_OPEN: &str = "open";
+const MENU_QUIT: &str = "quit";
+
+#[derive(Default)]
+struct NotifyState {
+    seen_ids: VecDeque<String>,
+    last_per_thread: HashMap<String, i64>,
+}
+
+thread_local! {
+    static NOTIFY: RefCell<NotifyState> = RefCell::new(NotifyState::default());
+}
+
+fn window_active() -> bool {
+    let w = window();
+    w.is_visible() && w.is_focused() && !w.is_minimized()
+}
+
+fn shorten(s: &str, max: usize) -> String {
+    let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        return flat;
+    }
+    let mut out: String = flat.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
+/// Gọi cho mỗi `AppEvent::MessageUpserted`: hiện thông báo hệ thống nếu là tin mới của người khác,
+/// hội thoại không tắt thông báo, và người dùng không đang xem đúng hội thoại đó.
+pub fn notify_incoming(backend: &SharedBackend, ui: Ui, m: &Message) {
+    if m.is_self || m.recalled || m.status != SendStatus::Sent {
+        return;
+    }
+    if *ui.phase.peek() != Phase::Main {
+        return;
+    }
+    if (crate::util::now() - m.sent_at).whole_seconds() > MAX_AGE_SECS {
+        return;
+    }
+    let open_here = ui.open.peek().as_ref().is_some_and(|t| t.id == m.thread_id);
+    if open_here && window_active() {
+        return;
+    }
+    let conv = backend
+        .conversations()
+        .ok()
+        .and_then(|cs| cs.into_iter().find(|c| c.id == m.thread_id));
+    if conv.as_ref().is_some_and(|c| c.muted) {
+        return;
+    }
+    let now = now_ms();
+    let fresh = NOTIFY.with(|n| {
+        let mut n = n.borrow_mut();
+        if n.seen_ids.contains(&m.id) {
+            return false;
+        }
+        n.seen_ids.push_back(m.id.clone());
+        if n.seen_ids.len() > REMEMBER {
+            n.seen_ids.pop_front();
+        }
+        let last = n.last_per_thread.insert(m.thread_id.clone(), now);
+        last.is_none_or(|t| now - t >= PER_THREAD_GAP_MS)
+    });
+    if !fresh {
+        return;
+    }
+
+    let sender = m
+        .sender_name
+        .clone()
+        .or_else(|| backend.user(&m.sender_id).map(|u| u.display_name))
+        .unwrap_or_else(|| "Ai đó".into());
+    let conv_title = conv.map(|c| c.title);
+    let (title, body) = if SHOW_PREVIEW_IN_NOTIFICATION {
+        let preview = shorten(&preview_text(&m.content), BODY_MAX_CHARS);
+        match m.thread_kind {
+            ThreadKind::Group => (
+                conv_title.unwrap_or_else(|| "Nhóm".into()),
+                format!("{sender}: {preview}"),
+            ),
+            ThreadKind::User => (conv_title.unwrap_or(sender), preview),
+        }
+    } else {
+        ("Nhắn".to_string(), "Bạn có tin nhắn mới".to_string())
+    };
+
+    // `show()` chặn (WinRT / D-Bus) → chạy ở luồng riêng, không làm đứng giao diện.
+    std::thread::spawn(move || {
+        let _ = notify_rust::Notification::new()
+            .appname("Nhắn")
+            .summary(&title)
+            .body(&body)
+            .show();
+    });
+}
+
+fn build_tray() -> Option<TrayIcon> {
+    let open = MenuItem::with_id(MENU_OPEN, "Mở Nhắn", true, None);
+    let quit = MenuItem::with_id(MENU_QUIT, "Thoát", true, None);
+    let menu = Menu::with_items(&[&open, &PredefinedMenuItem::separator(), &quit]).ok()?;
+    let icon: TrayImage = icon_from_memory(ICON_PNG).ok()?;
+    TrayIconBuilder::new()
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .with_icon(icon)
+        .with_tooltip("Nhắn")
+        .build()
+        .ok()
+}
+
+fn show_window() {
+    let w = window();
+    w.set_visible(true);
+    w.set_minimized(false);
+    w.set_focus();
+}
+
+/// Khay hệ thống + badge. Gọi một lần trong `App`.
+pub fn use_desktop_shell(unread: Memo<u32>) {
+    let tray = use_hook(|| {
+        let tray = build_tray();
+        if tray.is_some() {
+            // Có khay thì đóng cửa sổ = ẩn xuống khay (không có khay thì đóng = thoát như thường).
+            window().set_close_behavior(WindowCloseBehaviour::WindowHides);
+        }
+        tray
+    });
+
+    use_tray_menu_event_handler(|ev| {
+        if ev.id == MENU_OPEN {
+            show_window();
+        } else if ev.id == MENU_QUIT {
+            let w = window();
+            w.set_close_behavior(WindowCloseBehaviour::WindowCloses);
+            w.close();
+        }
+    });
+
+    use_effect(move || {
+        let title = badge_title(unread());
+        window().set_title(&title);
+        if let Some(t) = &tray {
+            let _ = t.set_tooltip(Some(&title));
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shorten_flattens_and_cuts() {
+        assert_eq!(shorten("a\n  b", 10), "a b");
+        assert_eq!(shorten("xin chào bạn", 3), "xin…");
+    }
+}

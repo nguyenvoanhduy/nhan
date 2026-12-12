@@ -76,6 +76,17 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
             });
         }
     };
+    let toggle_mute = {
+        let (backend, id) = (backend.clone(), id.clone());
+        move |_: MouseEvent| {
+            let (backend, id) = (backend.clone(), id.clone());
+            spawn(async move {
+                if let Err(e) = backend.set_muted(&id, kind, !muted).await {
+                    ui.toast(e);
+                }
+            });
+        }
+    };
     let section = "border-b-[6px] border-gray-100 px-4 py-3";
     let section_title = "mb-2 text-[14px] font-semibold text-gray-800";
 
@@ -102,11 +113,15 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
                         }
                         if pinned { "Bỏ ghim" } else { "Ghim hội thoại" }
                     }
-                    div { class: "flex w-20 flex-col items-center gap-1.5 text-center text-[12px] text-gray-700",
-                        span { class: "flex h-9 w-9 items-center justify-center rounded-full bg-gray-100 text-gray-700",
+                    button {
+                        class: "flex w-20 flex-col items-center gap-1.5 text-center text-[12px] text-gray-700",
+                        title: if muted { "Bật thông báo" } else { "Tắt thông báo" },
+                        onclick: toggle_mute,
+                        span {
+                            class: if muted { "flex h-9 w-9 items-center justify-center rounded-full bg-[#e5efff] text-primary" } else { "flex h-9 w-9 items-center justify-center rounded-full bg-gray-100 text-gray-700 hover:bg-gray-200" },
                             Icon { name: if muted { I::BellOff } else { I::Bell }, size: 18 }
                         }
-                        if muted { "Đã tắt thông báo" } else { "Đang bật thông báo" }
+                        if muted { "Bật thông báo" } else { "Tắt thông báo" }
                     }
                 }
             }

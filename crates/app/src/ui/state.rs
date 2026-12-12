@@ -8,7 +8,7 @@ use dioxus::core::{Runtime, current_scope_id};
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 use shared::event::{AppEvent, ConnectionState};
-use shared::model::{Conversation, ThreadKind};
+use shared::model::{Conversation, Message, ThreadKind};
 
 use crate::backend::SharedBackend;
 use crate::util::sleep;
@@ -46,10 +46,21 @@ pub struct Ui {
     pub connection: Signal<ConnectionState>,
     /// Ai đang soạn tin, theo thread.
     pub typing: Signal<HashMap<String, Typing>>,
-    pub toast: Signal<Option<(u64, String)>>,
+    pub toast: Signal<Option<Toast>>,
+    /// Tin đang được chuyển tiếp (mở hộp thoại chọn hội thoại).
+    pub forward: Signal<Option<Message>>,
     seq: Signal<u64>,
     /// Scope của `App` (chủ các signal trên) — hẹn giờ chạy trong scope này.
     scope: ScopeId,
+}
+
+/// Thông báo ngắn ở cuối màn hình.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Toast {
+    id: u64,
+    pub text: String,
+    /// `true` = lỗi (biểu tượng cảnh báo đỏ), `false` = thành công.
+    pub error: bool,
 }
 
 /// Danh sách hội thoại đã đọc từ backend (đọc lại theo `conv_rev`).
@@ -66,6 +77,7 @@ impl Default for Ui {
             connection: Signal::new(ConnectionState::Connecting),
             typing: Signal::new(HashMap::new()),
             toast: Signal::new(None),
+            forward: Signal::new(None),
             seq: Signal::new(0),
             scope: current_scope_id(),
         }
@@ -90,23 +102,46 @@ impl Ui {
         *self.conv_rev.write() += 1;
     }
 
-    /// Mở (hoặc đóng) một hội thoại; báo backend để đánh dấu đã đọc.
+    /// Mở (hoặc đóng) một hội thoại; báo backend để đánh dấu đã đọc, và báo "đã xem" cho
+    /// người gửi nếu hội thoại đang có tin chưa đọc.
     pub fn open_thread(mut self, backend: &SharedBackend, t: Option<OpenThread>) {
         if *self.open.peek() == t {
             return;
         }
+        let unread = t.as_ref().is_some_and(|t| {
+            backend
+                .conversations()
+                .ok()
+                .and_then(|cs| cs.into_iter().find(|c| c.id == t.id))
+                .is_some_and(|c| c.unread_count > 0)
+        });
         backend.set_open_thread(t.as_ref().map(|t| t.id.as_str()));
+        if let (true, Some(t)) = (unread, &t) {
+            let (backend, id) = (backend.clone(), t.id.clone());
+            self.spawn_app(async move {
+                let _ = backend.mark_seen(&id).await;
+            });
+        }
         self.open.set(t);
     }
 
-    /// Hiện thông báo ngắn trong ~3,5 giây.
-    pub fn toast(mut self, text: impl Into<String>) {
+    /// Hiện thông báo lỗi ngắn trong ~3,5 giây.
+    pub fn toast(self, text: impl Into<String>) {
+        self.show_toast(text.into(), true);
+    }
+
+    /// Hiện thông báo thành công ngắn trong ~3,5 giây.
+    pub fn notice(self, text: impl Into<String>) {
+        self.show_toast(text.into(), false);
+    }
+
+    fn show_toast(mut self, text: String, error: bool) {
         let id = self.next();
-        self.toast.set(Some((id, text.into())));
+        self.toast.set(Some(Toast { id, text, error }));
         self.spawn_app(async move {
             sleep(3500).await;
             let mut toast = self.toast;
-            if toast.peek().as_ref().is_some_and(|(i, _)| *i == id) {
+            if toast.peek().as_ref().is_some_and(|t| t.id == id) {
                 toast.set(None);
             }
         });
@@ -114,6 +149,7 @@ impl Ui {
 
     pub fn reset_session(mut self) {
         self.open.set(None);
+        self.forward.set(None);
         self.typing.write().clear();
         self.connection.set(ConnectionState::Connecting);
         self.phase.set(Phase::NeedQr);
@@ -149,6 +185,8 @@ pub async fn run_event_loop(backend: SharedBackend, ui: Ui) {
             | AppEvent::MessageRecalled { .. }
             | AppEvent::MessageDeleted { .. } => ui.refresh_conversations(),
             AppEvent::MessageUpserted(m) => {
+                #[cfg(feature = "desktop")]
+                crate::desktop::notify_incoming(&backend, ui, &m);
                 let clear = typing
                     .peek()
                     .get(&m.thread_id)

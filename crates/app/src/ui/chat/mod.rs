@@ -3,8 +3,10 @@
 mod bubble;
 mod composer;
 mod content;
+mod mention;
 
 use dioxus::prelude::*;
+use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt;
 use shared::event::AppEvent;
 use shared::model::{Content, Message, SendStatus, ThreadKind};
@@ -16,8 +18,13 @@ use super::format::{day_label, same_local_day};
 use super::state::{use_backend, use_convs, use_ui};
 use crate::backend::{Cursor, SharedBackend};
 use crate::icons::{I, Icon};
+use crate::util::{sleep, window_focused};
 
 const PAGE: usize = 30;
+/// Gom các tin tới liên tiếp rồi mới báo "đã xem" một lần.
+const SEEN_DEBOUNCE_MS: u32 = 1000;
+/// Cửa sổ không được focus: kiểm tra lại sau mỗi khoảng này.
+const SEEN_FOCUS_POLL_MS: u32 = 1500;
 pub const SCROLL_ID: &str = "msg-scroll";
 /// Hai tin liên tiếp cùng người gửi cách nhau quá 5 phút thì tách nhóm.
 const GROUP_GAP_SECS: i64 = 5 * 60;
@@ -51,6 +58,14 @@ fn reload(backend: &SharedBackend, thread: &str, msgs: &mut Signal<Vec<Message>>
     msgs.set(list);
 }
 
+/// Tin mới nhất của người khác (đã gửi xong, chưa thu hồi) — mốc "đã xem".
+fn latest_incoming(list: &[Message]) -> Option<String> {
+    list.iter()
+        .rev()
+        .find(|m| !m.is_self && !m.recalled && m.status == SendStatus::Sent)
+        .map(|m| m.id.clone())
+}
+
 pub fn scroll_to_bottom() {
     // Danh sách dùng flex-col-reverse: scrollTop = 0 là đáy.
     let _ = document::eval(&format!(
@@ -72,6 +87,33 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
     let reply = use_signal(|| None::<Message>);
     let mut seen = use_signal(|| None::<String>);
 
+    // Báo "đã xem" khi có tin mới tới trong lúc đang mở hội thoại: gom ~1 giây, chỉ gửi khi
+    // cửa sổ đang được focus, và chỉ khi mốc tin mới nhất đã đổi (không gửi lặp).
+    // (Lúc mở hội thoại có tin chưa đọc thì `Ui::open_thread` đã gọi `mark_seen`.)
+    let seen_tx = use_coroutine({
+        let (backend, id) = (backend.clone(), id.clone());
+        move |mut rx: UnboundedReceiver<()>| {
+            let (backend, id) = (backend.clone(), id.clone());
+            async move {
+                let mut marked = latest_incoming(&msgs.peek());
+                while rx.next().await.is_some() {
+                    sleep(SEEN_DEBOUNCE_MS).await;
+                    while !window_focused().await {
+                        sleep(SEEN_FOCUS_POLL_MS).await;
+                    }
+                    while rx.try_recv().is_ok() {}
+                    let latest = latest_incoming(&msgs.peek());
+                    if latest.is_none() || latest == marked {
+                        continue;
+                    }
+                    marked = latest;
+                    // Lỗi không làm phiền người dùng: chỉ là sự kiện "đã xem".
+                    let _ = backend.mark_seen(&id).await;
+                }
+            }
+        }
+    });
+
     // Sự kiện tin nhắn của hội thoại này.
     use_future({
         let (backend, id) = (backend.clone(), id.clone());
@@ -83,9 +125,13 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                     match ev {
                         AppEvent::MessageUpserted(m) if m.thread_id == id => {
                             let mine = m.is_self;
+                            let incoming = !mine && m.status == SendStatus::Sent;
                             msgs.with_mut(|v| upsert(v, *m));
                             if mine {
                                 scroll_to_bottom();
+                            }
+                            if incoming {
+                                seen_tx.send(());
                             }
                         }
                         AppEvent::MessageConfirmed {
@@ -109,8 +155,16 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                             thread_id,
                             message_id,
                         } if thread_id == id => msgs.with_mut(|v| v.retain(|m| m.id != message_id)),
-                        AppEvent::ReactionsChanged { thread_id, .. } if thread_id == id => {
-                            reload(&backend, &id, &mut msgs);
+                        AppEvent::ReactionsChanged {
+                            thread_id,
+                            message_id,
+                        } if thread_id == id => {
+                            let shown = msgs.peek().iter().any(|m| m.id == message_id);
+                            match backend.message(&message_id) {
+                                Some(m) if shown => msgs.with_mut(|v| upsert(v, m)),
+                                Some(_) => {} // tin chưa tải (cũ hơn trang đang xem)
+                                None => reload(&backend, &id, &mut msgs),
+                            }
                         }
                         AppEvent::Seen {
                             thread_id,

@@ -61,7 +61,6 @@ impl From<&Message> for Cursor {
     }
 }
 
-#[allow(dead_code)] // TẠM: các hàm Phase 4 phần 2 sẽ được UI dùng — bỏ dòng này khi nối xong
 pub trait Backend {
     /// Kênh sự kiện mới cho một người nghe.
     fn events(&self) -> UnboundedReceiver<AppEvent>;
@@ -111,7 +110,8 @@ pub trait Backend {
     ) -> BoxFut<'_, BResult<()>>;
 
     // ---------------------------------------------------------------- bổ sung (Phase 4 phần 2)
-    // Có cài đặt mặc định để backend nào chưa hỗ trợ vẫn biên dịch được.
+    // Có cài đặt mặc định để backend nào chưa hỗ trợ vẫn biên dịch được. `send_text` là dạng
+    // rút gọn của `send_message` (không @nhắc tên).
 
     /// Gửi tin chữ kèm `@nhắc tên` (chỉ nhóm; `pos`/`len` theo UTF-16 trên `text`).
     fn send_message(

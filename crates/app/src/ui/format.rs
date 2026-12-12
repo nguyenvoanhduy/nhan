@@ -172,9 +172,25 @@ pub fn domain(url: &str) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
+/// Tiêu đề cửa sổ (và tooltip khay) theo số tin chưa đọc: `Nhắn (N)`.
+pub fn badge_title(unread: u32) -> String {
+    match unread {
+        0 => "Nhắn".to_string(),
+        n if n > 99 => "Nhắn (99+)".to_string(),
+        n => format!("Nhắn ({n})"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn badge_title_caps_at_99() {
+        assert_eq!(badge_title(0), "Nhắn");
+        assert_eq!(badge_title(7), "Nhắn (7)");
+        assert_eq!(badge_title(150), "Nhắn (99+)");
+    }
 
     #[test]
     fn sizes_and_durations() {

@@ -1,4 +1,4 @@
-//! Cột danh sách hội thoại: tìm kiếm, tab Tất cả/Chưa đọc, mục hội thoại, menu ghim.
+//! Cột danh sách hội thoại: tìm kiếm, tab Tất cả/Chưa đọc, mục hội thoại, menu ghim / tắt thông báo.
 
 use dioxus::prelude::*;
 use shared::model::{Conversation, Message, ThreadKind, User};
@@ -140,6 +140,7 @@ fn ConversationItem(conv: Conversation, menu: Signal<Option<String>>) -> Element
         }
     };
     let toggle_pin = {
+        let backend = backend.clone();
         let id = conv.id.clone();
         let kind = conv.kind;
         let pinned = conv.pinned;
@@ -151,6 +152,25 @@ fn ConversationItem(conv: Conversation, menu: Signal<Option<String>>) -> Element
             spawn(async move {
                 if let Err(err) = backend.set_pinned(&id, kind, !pinned).await {
                     ui.toast(err);
+                }
+            });
+        }
+    };
+    let toggle_mute = {
+        let backend = backend.clone();
+        let id = conv.id.clone();
+        let kind = conv.kind;
+        let muted = conv.muted;
+        move |e: MouseEvent| {
+            e.stop_propagation();
+            menu.set(None);
+            let backend = backend.clone();
+            let id = id.clone();
+            spawn(async move {
+                match backend.set_muted(&id, kind, !muted).await {
+                    Ok(()) if muted => ui.notice("Đã bật thông báo"),
+                    Ok(()) => ui.notice("Đã tắt thông báo"),
+                    Err(err) => ui.toast(err),
                 }
             });
         }
@@ -235,6 +255,12 @@ fn ConversationItem(conv: Conversation, menu: Signal<Option<String>>) -> Element
                         onclick: toggle_pin,
                         Icon { name: if conv.pinned { I::PinOff } else { I::Pin }, size: 16 }
                         if conv.pinned { "Bỏ ghim hội thoại" } else { "Ghim hội thoại" }
+                    }
+                    button {
+                        class: "flex w-full items-center gap-3 px-3 py-2 text-left text-[14px] text-gray-800 hover:bg-gray-100",
+                        onclick: toggle_mute,
+                        Icon { name: if conv.muted { I::Bell } else { I::BellOff }, size: 16 }
+                        if conv.muted { "Bật thông báo" } else { "Tắt thông báo" }
                     }
                 }
             }
