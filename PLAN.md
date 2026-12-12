@@ -128,6 +128,7 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
   API thay đổi danh bạ/nhóm, sticker, forward, seen/delivered chưa chạy live)
 - [x] `listen`: kết nối WS, giải khung nhị phân, giải nén (zlib/gzip)/giải mã, phát `enum Event`; ping; tự reconnect có backoff; `DuplicateConnection` không tự nối lại
 - **DoD:** test live: gửi tin từ điện thoại → `listen` nhận được; gửi tin từ code → điện thoại nhận được
+  — ✅ 2026-12-12 (`examples/roundtrip.rs`: tài khoản chính nhắn "nhan test" → nhận realtime → trả lời có trích dẫn)
 
 ### Phase 3 — nhan-core
 - [ ] `Session`: lưu/khôi phục phiên qua keyring; đăng xuất xoá sạch
