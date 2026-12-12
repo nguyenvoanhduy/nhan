@@ -14,7 +14,7 @@ use std::rc::Rc;
 use futures_channel::mpsc::UnboundedReceiver;
 use shared::Timestamp;
 pub use shared::event::{AppEvent, ConnectionState};
-use shared::model::{Conversation, Group, Message, MessageId, ThreadKind, User};
+use shared::model::{Conversation, Group, Mention, Message, MessageId, ThreadKind, User};
 
 pub mod mock;
 #[cfg(feature = "desktop")]
@@ -61,6 +61,7 @@ impl From<&Message> for Cursor {
     }
 }
 
+#[allow(dead_code)] // TẠM: các hàm Phase 4 phần 2 sẽ được UI dùng — bỏ dòng này khi nối xong
 pub trait Backend {
     /// Kênh sự kiện mới cho một người nghe.
     fn events(&self) -> UnboundedReceiver<AppEvent>;
@@ -108,6 +109,62 @@ pub trait Backend {
         kind: ThreadKind,
         pinned: bool,
     ) -> BoxFut<'_, BResult<()>>;
+
+    // ---------------------------------------------------------------- bổ sung (Phase 4 phần 2)
+    // Có cài đặt mặc định để backend nào chưa hỗ trợ vẫn biên dịch được.
+
+    /// Gửi tin chữ kèm `@nhắc tên` (chỉ nhóm; `pos`/`len` theo UTF-16 trên `text`).
+    fn send_message(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        text: &str,
+        quote: Option<Message>,
+        mentions: Vec<Mention>,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let _ = mentions;
+        self.send_text(thread_id, kind, text, quote)
+    }
+    /// Một tin theo id (kể cả tin "đang gửi" `local-…`).
+    fn message(&self, message_id: &str) -> Option<Message> {
+        let _ = message_id;
+        None
+    }
+    /// Tổng tin chưa đọc (bỏ hội thoại tắt thông báo) — cho badge/tray.
+    fn total_unread(&self) -> u32 {
+        self.conversations()
+            .map(|cs| cs.iter().filter(|c| !c.muted).map(|c| c.unread_count).sum())
+            .unwrap_or(0)
+    }
+    /// Kết nối lại realtime (sau `ConnectionState::Kicked` / `Offline { retry_in: None }`).
+    fn reconnect(&self) -> BResult<()> {
+        Err("chưa hỗ trợ".into())
+    }
+    /// Tắt / bật thông báo hội thoại.
+    fn set_muted(&self, thread_id: &str, kind: ThreadKind, muted: bool) -> BoxFut<'_, BResult<()>> {
+        let _ = (thread_id, kind, muted);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Báo "đã xem" các tin mới nhất của hội thoại (gọi khi mở / đang xem hội thoại có tin mới).
+    fn mark_seen(&self, thread_id: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = thread_id;
+        Box::pin(async { Ok(()) })
+    }
+    /// Gửi lại tin chữ bị lỗi (`SendStatus::Failed`).
+    fn resend(&self, failed: Message) -> BoxFut<'_, BResult<Message>> {
+        let _ = failed;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Chuyển tiếp tin chữ tới 1–5 hội thoại cùng loại; trả số hội thoại gửi thành công.
+    fn forward_text(
+        &self,
+        msg: Message,
+        targets: Vec<String>,
+        kind: ThreadKind,
+    ) -> BoxFut<'_, BResult<usize>> {
+        let _ = (msg, targets, kind);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
 }
 
 /// Backend dùng trong context của Dioxus.

@@ -8,11 +8,14 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use serde_json::{Value, json};
 use shared::model::{
-    Content, Conversation, Group, Message, Reaction, SendStatus, ThreadId, ThreadKind, User,
+    Content, Conversation, Group, Mention, Message, Reaction, SendStatus, ThreadId, ThreadKind,
+    User,
 };
 use time::OffsetDateTime;
 use tokio::sync::{broadcast, mpsc};
+use zproto::api::{ForwardPayload, MessageContent};
 use zproto::types::RawMessage;
+use zproto::types::misc::{MuteAction, MuteDuration};
 use zproto::{Event, ListenOptions, Listener, QrEvent, ThreadType, Zalo};
 
 use crate::bus::{AppEvent, ConnectionState, EventBus, local_message_id};
@@ -25,6 +28,12 @@ use crate::{Error, Result};
 
 /// Tên hiển thị của hội thoại gửi cho chính mình (`send2me_id`).
 pub const CLOUD_TITLE: &str = "Cloud của tôi";
+
+/// Số tin tối đa mỗi lần báo đã xem.
+const SEEN_BATCH: usize = 20;
+
+/// Số hội thoại tối đa mỗi lần chuyển tiếp (không phải công cụ gửi hàng loạt).
+pub const MAX_FORWARD_TARGETS: usize = 5;
 
 /// Số nhóm mỗi lần gọi `getGroupInfo`.
 const GROUP_INFO_CHUNK: usize = 50;
@@ -481,8 +490,22 @@ impl Core {
         text: &str,
         quote: Option<&Message>,
     ) -> Result<Message> {
-        let text = text.trim();
-        if text.is_empty() {
+        self.send_message(thread_id, kind, text, quote, &[]).await
+    }
+
+    /// Như [`Self::send_text`], kèm `@nhắc tên` (chỉ có tác dụng trong nhóm; `pos`/`len` theo
+    /// UTF-16 trên `text`, `user_id == "-1"` là @Tất cả).
+    pub async fn send_message(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        text: &str,
+        quote: Option<&Message>,
+        mentions: &[Mention],
+    ) -> Result<Message> {
+        // Chỉ bỏ khoảng trắng cuối để không lệch vị trí @nhắc tên.
+        let text = text.trim_end();
+        if text.trim().is_empty() {
             return Err(Error::Data("tin nhắn rỗng".into()));
         }
         let zalo = self.zalo()?;
@@ -503,7 +526,11 @@ impl Core {
                 text: text.to_owned(),
             },
             quote: quote.map(|q| quote_of(q, &uid)),
-            mentions: Vec::new(),
+            mentions: if kind == ThreadKind::Group {
+                mentions.to_vec()
+            } else {
+                Vec::new()
+            },
             reactions: Vec::new(),
             recalled: false,
             status: SendStatus::Pending,
@@ -514,9 +541,22 @@ impl Core {
         self.emit(AppEvent::ConversationsChanged);
 
         let raw_quote = quote.map(raw_for_quote);
+        let content = MessageContent {
+            mentions: pending
+                .mentions
+                .iter()
+                .map(|m| zproto::types::Mention {
+                    uid: m.user_id.clone(),
+                    pos: i64::from(m.pos),
+                    len: i64::from(m.len),
+                    kind: i64::from(m.user_id == "-1"),
+                })
+                .collect(),
+            ..MessageContent::new(text)
+        };
         let sent = zalo
             .send_message_with_client_id(
-                text,
+                content,
                 raw_quote.as_ref(),
                 thread_id,
                 mapping::thread_type(kind),
@@ -626,6 +666,135 @@ impl Core {
             .send_typing_event(thread_id, mapping::thread_type(kind), None)
             .await?;
         Ok(())
+    }
+
+    /// Kết nối lại realtime (sau khi bị đá vì Zalo Web khác, hoặc mất mạng hẳn).
+    pub fn reconnect(&self) -> Result<()> {
+        let zalo = self.zalo()?;
+        self.stop_listener();
+        self.emit(AppEvent::Connection(ConnectionState::Connecting));
+        let (listener, rx) = zalo.listen(ListenOptions::default())?;
+        *lock(&self.inner.listener) = Some(listener);
+        tokio::spawn(self.clone().event_loop(rx));
+        Ok(())
+    }
+
+    /// Tắt (`muted = true`, vô thời hạn) hoặc bật lại thông báo của hội thoại.
+    pub async fn set_muted(&self, thread_id: &str, kind: ThreadKind, muted: bool) -> Result<()> {
+        let action = if muted {
+            MuteAction::Mute
+        } else {
+            MuteAction::Unmute
+        };
+        self.zalo()?
+            .set_mute(
+                thread_id,
+                mapping::thread_type(kind),
+                action,
+                MuteDuration::Forever,
+            )
+            .await?;
+        self.with_store(|s| {
+            ensure_thread(s, thread_id, kind)?;
+            s.set_muted(thread_id, muted)
+        })?;
+        self.emit(AppEvent::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Báo "đã xem" các tin mới nhất của người khác trong hội thoại (tối đa 50) và đánh dấu đã đọc.
+    pub async fn mark_seen(&self, thread_id: &str) -> Result<()> {
+        let msgs = self.with_store(|s| s.messages(thread_id, None, 50))?;
+        let incoming: Vec<RawMessage> = msgs
+            .iter()
+            .filter(|m| !m.is_self && !m.recalled && m.status == SendStatus::Sent)
+            .rev()
+            .take(SEEN_BATCH)
+            .map(raw_for_quote)
+            .collect();
+        if self.with_store(|s| s.mark_read(thread_id))? {
+            self.emit(AppEvent::ConversationsChanged);
+        }
+        let Some(first) = msgs.first() else {
+            return Ok(());
+        };
+        if incoming.is_empty() {
+            return Ok(());
+        }
+        self.zalo()?
+            .send_seen_event(&incoming, mapping::thread_type(first.thread_kind))
+            .await?;
+        Ok(())
+    }
+
+    /// Một tin theo id (tin "đang gửi" có id `local-…`).
+    pub fn message(&self, message_id: &str) -> Result<Option<Message>> {
+        self.with_store(|s| s.message(message_id))
+    }
+
+    /// Tổng số tin chưa đọc (bỏ hội thoại tắt thông báo) — cho badge.
+    pub fn total_unread(&self) -> Result<u32> {
+        self.with_store(|s| s.total_unread())
+    }
+
+    /// Gửi lại tin chữ bị lỗi: bỏ bản lỗi rồi gửi như tin mới (giữ trích dẫn/@nhắc nếu còn).
+    pub async fn resend(&self, failed: &Message) -> Result<Message> {
+        if failed.status != SendStatus::Failed {
+            return Err(Error::Data("chỉ gửi lại được tin bị lỗi".into()));
+        }
+        let Content::Text { text } = &failed.content else {
+            return Err(Error::Data("chỉ gửi lại được tin chữ".into()));
+        };
+        let quote = match &failed.quote {
+            Some(q) => self.with_store(|s| s.message(&q.message_id))?,
+            None => None,
+        };
+        if self.with_store(|s| s.delete_message_local(&failed.id))? {
+            self.emit(AppEvent::MessageDeleted {
+                thread_id: failed.thread_id.clone(),
+                message_id: failed.id.clone(),
+            });
+        }
+        self.send_message(
+            &failed.thread_id,
+            failed.thread_kind,
+            text,
+            quote.as_ref(),
+            &failed.mentions,
+        )
+        .await
+    }
+
+    /// Chuyển tiếp tin **chữ** tới nhiều hội thoại cùng loại (tối đa 5 lần một lúc để tránh spam).
+    /// Trả về số hội thoại gửi thành công.
+    pub async fn forward_text(
+        &self,
+        msg: &Message,
+        targets: &[ThreadId],
+        kind: ThreadKind,
+    ) -> Result<usize> {
+        let Content::Text { text } = &msg.content else {
+            return Err(Error::Data("hiện chỉ chuyển tiếp được tin chữ".into()));
+        };
+        if targets.is_empty() || targets.len() > MAX_FORWARD_TARGETS {
+            return Err(Error::Data(format!(
+                "chọn từ 1 tới {MAX_FORWARD_TARGETS} hội thoại"
+            )));
+        }
+        let zalo = self.zalo()?;
+        for t in targets {
+            self.inner.limiter.acquire(t).await;
+        }
+        let payload = ForwardPayload {
+            message: text.clone(),
+            ttl: 0,
+            reference: None,
+        };
+        let res = zalo
+            .forward_message(&payload, targets, mapping::thread_type(kind))
+            .await?;
+        self.emit(AppEvent::ConversationsChanged);
+        Ok(res.success.len())
     }
 
     /// Ghim / bỏ ghim hội thoại.

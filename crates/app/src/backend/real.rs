@@ -25,7 +25,7 @@ use nhan_core::ratelimit::RateLimiter;
 use nhan_core::session::SessionStore;
 use nhan_core::store::{MessageCursor, Store};
 use nhan_core::{Core, QrEvent};
-use shared::model::{Conversation, Group, Message, ThreadKind, User};
+use shared::model::{Conversation, Group, Mention, Message, ThreadKind, User};
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::AbortHandle;
@@ -401,6 +401,77 @@ impl Backend for RealBackend {
         let thread_id = thread_id.to_owned();
         self.run(move |core| async move {
             core.set_pinned(&thread_id, kind, pinned)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn send_message(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        text: &str,
+        quote: Option<Message>,
+        mentions: Vec<Mention>,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let (thread_id, text) = (thread_id.to_owned(), text.to_owned());
+        self.run(move |core| async move {
+            core.send_message(&thread_id, kind, &text, quote.as_ref(), &mentions)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn message(&self, message_id: &str) -> Option<Message> {
+        self.engine
+            .as_ref()
+            .ok()
+            .and_then(|e| e.core.message(message_id).ok().flatten())
+    }
+
+    fn total_unread(&self) -> u32 {
+        self.engine
+            .as_ref()
+            .ok()
+            .and_then(|e| e.core.total_unread().ok())
+            .unwrap_or(0)
+    }
+
+    fn reconnect(&self) -> BResult<()> {
+        let engine = self.engine.as_ref().map_err(Clone::clone)?;
+        // `Core::reconnect` cần ngữ cảnh tokio (tokio::spawn).
+        let _guard = engine.handle().enter();
+        engine.core.reconnect().map_err(|e| friendly(&e))
+    }
+
+    fn set_muted(&self, thread_id: &str, kind: ThreadKind, muted: bool) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run(move |core| async move {
+            core.set_muted(&thread_id, kind, muted)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn mark_seen(&self, thread_id: &str) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run(
+            move |core| async move { core.mark_seen(&thread_id).await.map_err(|e| friendly(&e)) },
+        )
+    }
+
+    fn resend(&self, failed: Message) -> BoxFut<'_, BResult<Message>> {
+        self.run(move |core| async move { core.resend(&failed).await.map_err(|e| friendly(&e)) })
+    }
+
+    fn forward_text(
+        &self,
+        msg: Message,
+        targets: Vec<String>,
+        kind: ThreadKind,
+    ) -> BoxFut<'_, BResult<usize>> {
+        self.run(move |core| async move {
+            core.forward_text(&msg, &targets, kind)
                 .await
                 .map_err(|e| friendly(&e))
         })
