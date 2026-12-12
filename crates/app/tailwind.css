@@ -1,0 +1,20 @@
+@import "tailwindcss";
+@source "./src/**/*.{rs,html,css}";
+
+@theme {
+  --color-primary: #0068ff;
+  --color-primary-dark: #0055d4;
+  --color-bubble-mine: #e5efff;
+  --color-chat-bg: #eef0f1;
+  --color-line: #e5e7eb;
+  --font-sans: "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+html, body, #main {
+  height: 100%;
+  margin: 0;
+  font-size: 14px;
+}
+
+.scroll-thin::-webkit-scrollbar { width: 6px; }
+.scroll-thin::-webkit-scrollbar-thumb { background: #c4c8cc; border-radius: 3px; }

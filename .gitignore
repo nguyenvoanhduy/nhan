@@ -1,0 +1,8 @@
+/target
+/data
+.env
+*.session.json
+/crates/app/assets/tailwind.css
+node_modules/
+/e2e/screenshots
+/e2e/test-results

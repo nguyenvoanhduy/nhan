@@ -1,0 +1,22 @@
+[application]
+name = "nhan"
+
+[web.app]
+title = "Nhắn"
+
+[web.watcher]
+reload_html = true
+watch_path = ["src", "assets"]
+
+[bundle]
+identifier = "io.github.nhan"
+publisher = "Nhắn contributors"
+short_description = "Client desktop mã nguồn mở cho Zalo, viết bằng Rust"
+copyright = "MIT License"
+icon = [
+  "../../assets/brand/png/icon-32.png",
+  "../../assets/brand/png/icon-128.png",
+  "../../assets/brand/png/icon-256.png",
+  "../../assets/brand/png/icon-512.png",
+  "../../assets/brand/icon.ico",
+]

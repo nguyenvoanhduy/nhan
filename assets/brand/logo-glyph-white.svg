@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="88 110 336 304" width="336" height="304">
+  <title>Nhắn</title>
+  <mask id="m">
+    <rect x="0" y="0" width="512" height="512" fill="#fff"/>
+    <g fill="none" stroke="#000" stroke-linecap="round">
+      <path d="M190 248 Q256 326 322 248" stroke-width="30"/>
+      <path d="M244 204 L280 158" stroke-width="28"/>
+    </g>
+  </mask>
+  <g fill="#ffffff" mask="url(#m)">
+    <rect x="100" y="118" width="312" height="244" rx="122"/>
+    <path d="M150 318 C150 360 136 386 112 404 C152 402 188 388 212 356 Z"/>
+  </g>
+</svg>

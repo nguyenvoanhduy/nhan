@@ -1,0 +1,13 @@
+[package]
+name = "shared"
+description = "Mô hình dữ liệu dùng chung giữa nhan-core và app"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

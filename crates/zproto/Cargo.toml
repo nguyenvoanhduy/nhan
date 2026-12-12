@@ -1,0 +1,21 @@
+[package]
+name = "zproto"
+description = "Giao thức Zalo (client cá nhân) viết bằng Rust, port từ zca-js (MIT)"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+aes = "0.8"
+cbc = { version = "0.1", features = ["alloc"] }
+aes-gcm = "0.10"
+md-5 = "0.10"
+base64 = "0.22"
+hex = "0.4"
+flate2 = "1"
+percent-encoding = "2"
+rand = "0.9"
+# Phase 1 (đăng nhập) thêm: reqwest (cookies, json, rustls), tokio; Phase 2: tokio-tungstenite.

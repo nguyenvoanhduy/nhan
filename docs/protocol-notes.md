@@ -1,0 +1,550 @@
+# Ghi chú giao thức Zalo Web (cho crate `zproto`)
+
+> **Ghi công.** Tài liệu này tóm tắt hành vi của thư viện **zca-js** (https://github.com/RFS-ADRENO/zca-js),
+> MIT License, **Copyright (c) 2024 - 2025 RFS-ADRENO, truong9c2208, JustKemForFun** (theo file `LICENSE` của zca-js).
+> Đọc tại commit **`7d514b9c1b761521d5763a391858efe64b291430`** (HEAD ngày 2026-11-27, `package.json` version 2.4.0).
+> Toàn văn giấy phép giữ trong `NOTICE` của Nhắn. Không lấy gì từ `todo-laterx/zalux-r`.
+>
+> Đây là giao thức **không chính thức**: Zalo có thể đổi bất cứ lúc nào. Mọi chỗ ghi "(chưa chắc)" cần kiểm chứng bằng test live `#[ignore]`.
+
+Mục lục
+1. Ghi công (ở trên)
+2. Context / phiên đăng nhập
+3. Đăng nhập (cookie, QR) và mã hoá
+4. Dựng request API chung
+5. WebSocket listen
+6. Bảng API cho MVP
+7. Gửi file/ảnh (upload chunk)
+8. Điểm dễ sai / mơ hồ
+9. Phụ lục: test vector tham khảo
+
+Quy ước: `ms()` = Unix time tính bằng mili-giây (JS `Date.now()`); `md5hex(s)` = MD5 của chuỗi UTF-8, xuất hex **chữ thường**;
+"JSON" = `JSON.stringify` của JS (giữ thứ tự key theo thứ tự chèn, không khoảng trắng).
+
+---
+
+## 2. Context / phiên đăng nhập
+
+Trạng thái phiên (zca-js `ContextSession`):
+
+| Trường | Nguồn | Ghi chú |
+|---|---|---|
+| `imei` | Login cookie: người dùng cung cấp (= `localStorage.z_uuid` của Zalo Web). Login QR: tự sinh `uuid_v4() + "-" + md5hex(userAgent)` | Gửi trong hầu hết params. Phải ổn định giữa các lần đăng nhập → lưu cùng phiên. |
+| `cookie` | Cookie jar (domain `chat.zalo.me`, `.zalo.me`, `id.zalo.me`, ...) | Khi import cookie: bỏ dấu `.` đầu domain; domain trống → `chat.zalo.me`. |
+| `userAgent` | Người dùng cung cấp; QR mặc định `Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0` | Phải giống UA lúc tạo cookie/imei. |
+| `language` | Mặc định `"vi"` | |
+| `secretKey` | `loginInfo.zpw_enk` (chuỗi **base64**) | Khoá AES cho mọi `params` và mọi response sau login. |
+| `uid` | `loginInfo.uid` | ID tài khoản mình. |
+| `API_TYPE` (`zpw_type`) | Mặc định **30**; tự dò từ Zalo Web | |
+| `API_VERSION` (`zpw_ver`, `client_version`) | Mặc định **695**; tự dò từ Zalo Web | |
+| `zpwServiceMap` | `loginInfo.zpw_service_map_v3` | Map `tên service → [URL gốc, ...]`. |
+| wsUrls | `loginInfo.zpw_ws` (mảng URL `wss://...`) | Cho listener. |
+| `settings` | `getServerInfo().setttings` (**3 chữ t**, lỗi chính tả của Zalo) hoặc `.settings` | Dùng `features.sharefile.*`, `features.socket.*`, `keepalive.*`. |
+| `extraVer` | `getServerInfo().extra_ver` | `extraVer.phonebook` dùng cho `getUserInfo`. |
+| `loginInfo` | Toàn bộ data của getLoginInfo | Có thêm `viewerkey`, `send2me_id`, `public_ip`, ... |
+
+### Dò `zpw_ver` / `zpw_type` (tuỳ chọn)
+1. `GET https://chat.zalo.me/` (kèm cookie, header kiểu trình duyệt) → HTML.
+2. `bundleName` = regex `__ZaBUNDLENAME__\s*=\s*['"](\w+)['"]`, mặc định `"WEB"`.
+3. Lấy mọi `<script src="...js">` có hostname bắt đầu bằng `zalo-chat-static.`; ưu tiên file khớp `/default-embed-render.<hex>.js`.
+4. Trong từng script: `apiVersion:(\d+)` và `apiType:(?:"embed"===__ZaBUNDLENAME__\?(\d+):(\d+)|(\d+))`.
+   apiType = số literal nếu có, ngược lại `bundleName=="embed"` ? nhóm 1 : nhóm 2.
+5. Thất bại → dùng mặc định 30/695. Cache theo URL script (tên file có hash).
+
+### Service map và cách chọn URL
+`zpw_service_map_v3` có các key (mỗi key là **mảng** URL): `chat, group, file, profile, friend, group_poll, group_cloud_message,
+reaction, conversation, sticker, label, alias, boards, group_board, friend_board, media_store, media_store_send2me, zcloud,
+zcloud_up_file, up_file, auto_reply, quick_message, sync_action, voice_call, zimsg, push_act, consent, ...`.
+zca-js **luôn dùng phần tử `[0]`**. URL endpoint = `service[0] + path`. Không hard-code host.
+
+---
+
+## 3. Đăng nhập và mã hoá
+
+### 3.1 Primitive mã hoá (pseudo-code chính xác)
+
+Tất cả đều **AES-CBC, IV = 16 byte 0x00, padding PKCS#7**. Độ dài khoá suy ra từ số byte khoá (16→AES-128, 24→AES-192, 32→AES-256).
+
+```
+// --- ký request ---
+fn sign_key(type: &str, params: ordered_map) -> String:
+    keys = params.keys() sắp xếp tăng dần (so sánh UTF-16 code unit, như Array.sort mặc định)
+    s = "zsecure" + type
+    for k in keys: s += js_to_string(params[k])   // số → thập phân, chuỗi giữ nguyên
+    return md5hex(s)                                // hex thường
+
+// --- ParamsEncryptor (chỉ dùng cho getLoginInfo) ---
+ZCID_KEY = "3FC4F0D2AB50057BCE0D90D9187A22B1"     // 32 ký tự ASCII → dùng UTF-8 bytes → AES-256
+
+fn zcid(type: i32, imei: &str, first_launch_ms: i64) -> String:
+    msg = format!("{type},{imei},{first_launch_ms}")
+    ct  = aes_cbc_zero_iv(key = ZCID_KEY.as_bytes(), plaintext = msg.utf8)
+    return hex(ct).to_uppercase()
+
+fn zcid_ext() -> String:          // chuỗi hex ngẫu nhiên, dài 6..12 ký tự (zca-js: Math.random().toString(16))
+    return random_hex_lowercase(len in 6..=12)
+
+fn even(s) = các ký tự ở vị trí 0,2,4,...   ; fn odd(s) = vị trí 1,3,5,...
+
+fn encrypt_key(zcid, zcid_ext) -> String:     // 32 ký tự
+    n = md5hex(zcid_ext).to_uppercase()
+    return even(n)[0..8] + even(zcid)[0..12] + reverse(odd(zcid))[0..12]
+    // reverse TRƯỚC rồi mới lấy 12 phần tử đầu (tức 12 ký tự lẻ CUỐI, theo thứ tự ngược)
+
+fn encode_aes_login(key_str, message) -> String:       // ParamsEncryptor.encodeAES(..., "base64", false)
+    return base64(aes_cbc_zero_iv(key = key_str.utf8 (32 byte → AES-256), message.utf8))
+
+fn decrypt_resp(key_str, data) -> Json:                 // dùng để giải getLoginInfo
+    data = percent_decode(data)                         // decodeURIComponent
+    pt = aes_cbc_zero_iv_decrypt(key = key_str.utf8, base64_decode(data))
+    return json_parse(utf8(pt))
+
+// --- mã hoá phiên (sau login) ---
+fn encode_aes(secret_key_b64, plaintext) -> String:     // utils.encodeAES
+    key = base64_decode(secret_key_b64)                 // khoá = BYTES đã giải base64 (KHÁC login!)
+    return base64(aes_cbc_zero_iv(key, plaintext.utf8))
+
+fn decode_aes(secret_key_b64, data) -> String:          // utils.decodeAES
+    data = percent_decode(data)
+    key = base64_decode(secret_key_b64)
+    return utf8(aes_cbc_zero_iv_decrypt(key, base64_decode(data)))
+```
+
+Khác biệt quan trọng: khoá login (`encryptKey`, `ZCID_KEY`) dùng **bytes UTF-8 của chuỗi**; khoá phiên `zpw_enk` dùng **bytes sau khi giải base64**.
+Độ dài `zpw_enk` sau giải base64 chưa xác minh (crypto-js tự chọn AES-128/192/256 theo độ dài khoá) → Rust cũng phải chọn theo độ dài, không giả định cố định.
+
+### 3.2 Đăng nhập bằng cookie (`Zalo.login`)
+Đầu vào: `imei`, `cookie[]`, `userAgent`, `language?` (mặc định `vi`), `viewerKey?`.
+
+1. (Tuỳ chọn) dò `zpw_ver/zpw_type` (mục 2).
+2. **Pre-session getServerInfo** (lỗi thì bỏ qua): gọi như bước 4 nhưng `sp_mtn=-1, bkt=-1`, thêm `viewerKey` nếu có.
+   Lấy `(setttings||settings).features.dr_config.{supportMaintenance, bucketId}` → `spMtn`, `bkt`.
+3. **getLoginInfo**:
+   ```
+   flt = ms()
+   z   = zcid(API_TYPE, imei, flt);  ext = zcid_ext();  ek = encrypt_key(z, ext)
+   data_json = JSON {"computer_name":"Web","imei":imei,"language":language,"ts":ms()}
+   params (theo thứ tự): zcid=z, zcid_ext=ext, enc_ver="v2", params=encode_aes_login(ek, data_json),
+                         type=API_TYPE, client_version=API_VERSION
+   params.signkey = sign_key("getlogininfo", params)        // ký 6 key trên
+   GET https://wpa.chat.zalo.me/api/login/getLoginInfo?<params>&signkey=..&nretry=0&zpw_ver=..&zpw_type=..
+   ```
+   (`nretry`, `zpw_ver`, `zpw_type` thêm SAU khi ký → không nằm trong chữ ký.)
+   Response JSON `{error_code, data: "<base64>"}` → `decrypt_resp(ek, data)` → `{error_code, error_message, data: loginInfo}`.
+   Nếu kết quả không phải object → thất bại.
+4. **getServerInfo** (sau login):
+   ```
+   params: imei, type=API_TYPE, client_version=API_VERSION, computer_name="Web", sp_mtn=spMtn|-1, bkt=bkt|-1,
+           floatMenuPos="null" (chuỗi "null")  [, viewerKey nếu pre-session]
+   params.signkey = sign_key("getserverinfo", params)
+   GET https://wpa.chat.zalo.me/api/login/getServerInfo?<params>      // KHÔNG thêm zpw_ver/zpw_type
+   ```
+   Response **không mã hoá**: `{data: {setttings|settings, extra_ver, ...}}`; `data == null` → lỗi (`error_message`).
+5. `secretKey = loginInfo.zpw_enk`, `uid = loginInfo.uid`, `settings`, `extraVer`, service map, `zpw_ws`.
+
+### 3.3 Đăng nhập QR (`Zalo.loginQR`)
+Cookie jar mới, rỗng. Mọi request dưới đây dùng header kiểu Chrome (`sec-ch-ua`, `sec-fetch-*`, `Referer: https://id.zalo.me/account?continue=https%3A%2F%2Fchat.zalo.me%2F`), body `application/x-www-form-urlencoded`.
+
+| Bước | Request | Ghi chú |
+|---|---|---|
+| 1 | `GET https://id.zalo.me/account?continue=https%3A%2F%2Fchat.zalo.me%2F` | Lấy `v` = regex `https://stc-zlogin\.zdn\.vn/main-([\d.]+)\.js` trong HTML. Không có → lỗi. |
+| 2 | `POST https://id.zalo.me/account/logininfo` form `continue=https://chat.zalo.me/`, `v` | Kết quả bỏ qua (chỉ để lấy cookie). |
+| 3 | `POST .../account/authen/qr/generate` form `cliGenQR=0`, `continue`, `v` | `data = {code, image: "data:image/png;base64,...", options:{enabledCheckOCR, enabledMultiLayer}, token}`. Hiển thị `image` (bỏ prefix). Hẹn giờ hết hạn **100 s** phía client. |
+| 4 | `POST .../account/authen/qr/waiting-scan` form `code`, `continue`, `v` | Long-poll. HTTP 502/504 hoặc `error_code == 8` → gọi lại ngay. `data = {avatar, display_name, status?, code?, token?, image?}`. `status==5` → thất bại. `status==4` → **cần quét lần 2**: thay `code/token/image` bằng giá trị mới, hiển thị lại, quay lại bước 4. Ngược lại → đã quét. |
+| 5 | `POST .../account/authen/qr/waiting-confirm` form `code`, `continue`, `v` | Long-poll như trên (8/502/504 → lặp). `error_code`: `0` ok (`data.url?`), `-13` người dùng từ chối, `-14` hết hạn (tạo QR mới), khác → lỗi. |
+| 6 | `GET data.url` hoặc `https://id.zalo.me/account/checksession?continue=https%3A%2F%2Fchat.zalo.me%2Findex.html` | **Tắt auto-redirect**, tự theo `Location` từng bước bằng GET, đặt `Referer: https://id.zalo.me/`, lưu `Set-Cookie` ở **mỗi** bước. |
+| 7 | `GET https://jr.chat.zalo.me/jr/userinfo` | `data.logged == true` → thành công; `data.info = {name, avatar}`. |
+| 8 | `imei = uuid_v4() + "-" + md5hex(userAgent)`; xuất cookie jar → chạy **login cookie** (3.2). | |
+
+Hủy/thử lại: client dừng long-poll (abort) và chạy lại từ bước 1.
+
+### 3.4 Cookie và redirect (hàm `request` chung)
+- Mọi response: đọc **tất cả** header `Set-Cookie` (không split theo `", "` vì `Expires` có dấu phẩy) và lưu vào jar.
+- Nếu response có header `Location`: gọi lại bằng **GET** tới URL đó, header `Referer: https://id.zalo.me/`. Trong Rust: dùng `redirect::Policy::none()` + vòng lặp thủ công + cookie store chung.
+- Header `Cookie` mỗi request = cookie khớp origin của URL đích.
+
+### 3.5 Đăng xuất (`logout`)
+1. `POST https://id.zalo.me/jr/logout-token` form `continue=https://chat.zalo.me/` → `{error_code:0, data:{token}}`.
+2. `POST https://id.zalo.me/account/logout` form `token` → HTML; regex `listSetSidUrls\s*:\s*(\[[^\]]*\])` → mảng URL.
+3. `GET` từng URL (Referer `https://id.zalo.me/`) để xoá cookie từng domain; dừng listener.
+
+---
+
+## 4. Dựng request API chung
+
+### 4.1 Header mặc định (mọi request HTTP sau login)
+```
+Accept: application/json, text/plain, */*
+Accept-Encoding: gzip, deflate, br, zstd
+Accept-Language: en-US,en;q=0.9
+content-type: application/x-www-form-urlencoded     (multipart thì ghi đè bằng multipart/form-data; boundary=...)
+Cookie: <cookie jar cho origin của URL>
+Origin: https://chat.zalo.me
+Referer: https://chat.zalo.me/
+User-Agent: <userAgent>
+```
+
+### 4.2 URL (`makeURL`)
+```
+fn make_url(base, extra: ordered list (k,v), add_version = true):
+    url = parse(base); for (k,v) in extra: url.query.append(k, v.to_string())
+    if add_version:
+        if !has("zpw_ver"):  set("zpw_ver",  API_VERSION)
+        if !has("zpw_type"): set("zpw_type", API_TYPE)
+```
+zca-js thường gọi 2 lần: lần 1 dựng `serviceURL` (`service[0] + path`, có thể kèm `nretry=0`), lần 2 thêm `params=...`.
+Thứ tự query vì vậy là `[nretry, ]zpw_ver, zpw_type, params` — server không phụ thuộc thứ tự (chưa thấy trường hợp ngược lại).
+Một số endpoint dựng `serviceURL` có `?nretry=0` rồi mới nối thêm path (vd. `.../api/message` + `/sms`) — path đi trước query, kết quả `.../api/message/sms?nretry=0&zpw_ver=..&zpw_type=..`.
+
+### 4.3 Mã hoá tham số
+```
+plain = JSON(params_object)                     // bỏ các key undefined
+enc   = encode_aes(secretKey, plain)            // base64
+GET : make_url(serviceURL, [("params", enc)])                 → query string (percent-encode '+', '/', '=')
+POST: body form-urlencoded "params=<enc percent-encoded>"     (URLSearchParams)
+```
+Một số endpoint đặc biệt: `createGroup` POST nhưng `params` nằm trên **query**, body rỗng; upload dùng `params` trên query + body multipart.
+
+### 4.4 Giải mã response (`handleZaloResponse` / `resolveResponse`)
+```
+if http_status not 2xx: Err("Request failed with status code N")
+outer = json(body)                      // {error_code, error_message, data}
+if outer.error_code != 0: Err(ZaloApiError{message: outer.error_message, code: outer.error_code})
+if encrypted (mặc định true):
+    inner = json(decode_aes(secretKey, outer.data))     // {error_code, error_message, data}
+else:
+    inner = outer                                       // vd. keepAlive
+if inner.error_code != 0: Err(ZaloApiError{inner.error_message, inner.error_code})
+return inner.data
+```
+- `data` sau giải mã đôi khi **lại là chuỗi JSON** (vd. `getCloudMessage`, `getGroupChatHistory`, `addReaction.msgIds`) → parse thêm lần nữa nếu là string.
+- Lỗi parse/giải mã → `"Failed to parse response data"` (không có code).
+- Mã lỗi gặp trong code: `-69` (getCloudMessage: hết dữ liệu, ngừng phân trang), `216` (findUser: có vẻ là "không tìm thấy/ẩn" — chưa chắc).
+- Response HTTP thường dùng `JSON.parse` thường (số lớn mất chính xác) — nhưng ID thường là string; trong Rust nên nhận ID dạng "string hoặc number".
+
+### 4.5 Quy ước dữ liệu chung
+- `clientId` / `cliMsgId` = `ms()` lúc gửi (số). Khi tạo nhiều trong một lần gửi thì tăng dần `+1`.
+- User thread: khoá `toid`; Group thread: khoá `grid` (thường kèm `imei`, đôi khi `visibility: 0`).
+- Trong event, `uidFrom == "0"` nghĩa là **chính mình** gửi (từ thiết bị khác); `idTo == "0"` nghĩa là gửi tới mình.
+- `AvatarSize`: 120 (Small, mặc định), 160, 240.
+- `ThreadType`: User=0, Group=1. `DestType`: Group=1, User=3, Page=5.
+
+## 5. WebSocket listen
+
+### 5.1 Kết nối
+- URL = `make_url(loginInfo.zpw_ws[i], [("t", ms())])` → thêm `t`, `zpw_ver`, `zpw_type`. Bắt đầu với `i = 0`.
+- Header handshake:
+  ```
+  accept-encoding: gzip, deflate, br, zstd
+  accept-language: en-US,en;q=0.9
+  cache-control: no-cache
+  origin: https://chat.zalo.me
+  prgama: no-cache                  (sic — zca-js viết sai "pragma"; không quan trọng)
+  sec-websocket-extensions: permessage-deflate; client_max_window_bits
+  user-agent: <userAgent>
+  cookie: <cookie jar cho https://chat.zalo.me>     (lấy theo chat.zalo.me, KHÔNG theo host ws)
+  ```
+  (Host/Upgrade/Connection/Sec-WebSocket-Version do thư viện WS tự đặt.) Nên bật `permessage-deflate` nếu crate WS hỗ trợ.
+
+### 5.2 Khung nhị phân
+Mọi message là **binary**:
+```
+byte 0      : version (u8)          — hiện luôn 1
+byte 1..2   : cmd     (u16 little-endian)
+byte 3      : subCmd  (u8 / i8)
+byte 4..    : payload = JSON UTF-8
+```
+Gửi: `[version, cmd & 0xFF, cmd >> 8, subCmd] + JSON(data)`. (zca-js ghi `setInt32LE(1, cmd)` rồi ghi đè byte 3 bằng subCmd — tương đương u16 LE, chỉ đúng khi cmd < 65536.)
+Nhận: payload rỗng → bỏ qua. Payload là JSON; với event có dữ liệu thì dạng `{"data": "<chuỗi>", "encrypt": 0|1|2|3, ...}`.
+
+### 5.3 Cipher key và giải mã event (`decodeEventData`)
+- Frame đầu tiên quan trọng: `version=1, cmd=1, subCmd=1`, JSON **không mã hoá** có trường `key` (chuỗi base64) → lưu làm `cipherKey`, bắt đầu ping. Mất kết nối thì `cipherKey` bị xoá, chờ key mới.
+```
+fn decode_event(parsed, cipher_key) -> Json:
+    require parsed.data is string, parsed.encrypt is number in 0..=3
+    match encrypt:
+      0 => return json_parse(parsed.data)                       // data là chuỗi JSON thường
+      1 => buf = base64_decode(parsed.data)                     // KHÔNG percent-decode
+           plain = zlib_inflate(buf)
+      2 => buf = base64_decode(percent_decode(parsed.data))
+           plain = zlib_inflate(aes_gcm_decrypt(buf))
+      3 => buf = base64_decode(percent_decode(parsed.data))
+           plain = aes_gcm_decrypt(buf)                         // không nén
+    return json_parse_bigint(utf8(plain))
+
+fn aes_gcm_decrypt(buf):            // yêu cầu cipher_key có và buf.len() >= 48
+    key   = base64_decode(cipher_key)          // độ dài khoá chưa xác minh → chọn AES-128/256 theo len
+    iv    = buf[0..16]                          // NONCE 16 BYTE (không phải 12!)
+    aad   = buf[16..32]
+    ct_tag= buf[32..]                           // tag 16 byte ở CUỐI ct_tag
+    return AES-GCM-decrypt(key, iv, aad, ct_tag, tag_len = 128 bit)
+```
+`zlib_inflate`: zca-js dùng `pako.inflate` (mặc định tự nhận zlib/gzip header). Trong Rust dùng `flate2::ZlibDecoder`, fallback `GzDecoder`.
+Rust `aes-gcm`: cần kiểu `AesGcm<Aes256, U16>` (nonce 16 byte).
+Kết quả giải mã là object; zca-js dùng `result.data` (gọi là `parsedData` dưới đây).
+JSON event được parse bằng `json-bigint` → số nguyên lớn phải giữ nguyên (Rust: `serde_json` với `arbitrary_precision`, hoặc kiểu ID chấp nhận số/chuỗi).
+
+### 5.4 Bảng event (server → client)
+"self" = `uidFrom == "0"`; zca-js bỏ event self nếu `selfListen=false`. **Client Nhắn cần giữ event self** (tin gửi từ điện thoại) và tự map `"0"` → `uid` của mình.
+
+| version/cmd/subCmd | Trường trong `parsedData` | Ý nghĩa / xử lý |
+|---|---|---|
+| 1 / 1 / 1 | `key` (không mã hoá) | Cipher key; khởi động ping. |
+| 1 / 501 hoặc 551 / 0 | `msgs[]` (TMessage) | Tin nhắn 1-1. Nếu `msg.content` là object có `deleteMsg` → **undo** (thu hồi). 551 chưa rõ nghĩa (chưa chắc: tin từ OA/thiết bị khác) — xử lý như 501. |
+| 1 / 521 / 0 | `groupMsgs[]` (TGroupMessage) | Tin nhắn nhóm; `content.deleteMsg` → undo nhóm. |
+| * / 612 / * | `reacts[]`, `reactGroups[]` | Reaction realtime; `react.content` là **chuỗi JSON** → parse ra `{rMsg:[{gMsgID,cMsgID,msgType}], rIcon, rType, source}`. |
+| * / 610 hoặc 611 / * | `reacts[]` (610) hoặc `reactGroups[]` (611) | Trả lời `requestOldReactions` (reaction cũ). zca-js không parse `content` ở đây (có thể vẫn là chuỗi). |
+| * / 510 / 1 | `msgs[]` | Trả lời `requestOldMessages` User (tin cũ). |
+| * / 511 / 1 | `groupMsgs[]` | Trả lời `requestOldMessages` Group. |
+| * / 602 / 0 | `actions[]` | `act_type=="typing"`: `act=="typing"` (1-1, `{uid, ts, isPC}`) hoặc `"gtyping"` (nhóm, thêm `gid`). `action.data` là JSON **thiếu dấu ngoặc** → parse `"{" + data + "}"`. Nhóm 2 người không có gtyping. |
+| * / 502 / 0 | `delivereds[]`, `seens[]` | 1-1: delivered `{msgId, seen, deliveredUids[], seenUids[], realMsgId, mSTs}` (threadId = `deliveredUids[0]`); seen `{idTo, msgId, realMsgId}` (threadId = `idTo`). |
+| * / 522 / 0 | `delivereds[]` (+`groupId`), `groupSeens[]` `{msgId, groupId, seenUids[]}` | Nhóm. "self" nếu `uid` nằm trong `deliveredUids`/`seenUids`. |
+| 1 / 601 / 0 | `controls[]`, mỗi cái có `content.{act_type, act, data, fileId}` | Xem bảng con dưới. |
+| 1 / 3000 / 0 | — | **Duplicate connection**: có phiên web khác mở → client tự `close(3000)`. |
+
+`controls[].content.act_type`:
+- `"file_done"`: upload video/file xong → `{fileUrl: content.data.url, fileId: content.fileId}` (xem mục 7).
+- `"group"`: group event. Bỏ qua `act=="join_reject"` (Zalo gửi kèm cả join). `content.data` có thể là chuỗi JSON → parse. `act` ∈ `join_request, join, leave, remove_member, block_member, update_setting, update_avatar, update, new_link, add_admin, remove_admin, new_pin_topic, update_pin_topic, update_topic, update_board, remove_board, reorder_pin_topic, unpin_topic, remove_topic, accept_remind, reject_remind, remind_topic` (khác → unknown). threadId = `data.groupId` hoặc `data.group_id`. Trường chính: `groupId, creatorId, groupName, sourceId, updateMembers[{id,dName,avatar,type}], groupSetting, time, avt, ...`.
+- `"fr"`: friend event. Bỏ qua `act=="req"` (trùng với `req_v2`). `act`: `add, remove, block, unblock, block_call, unblock_call` (data là **uid dạng chuỗi/số**), `req_v2` (lời mời: `fromUid, toUid, ...`), `reject`, `undo_req` (`toUid`), `seen_fr_req`, `pin_unpin`, `pin_create` (`topic.params` là chuỗi JSON cần parse; `conversationId`, `actorId`).
+- `"transfer_sync2"`: điều khiển tính năng "đồng bộ từ thiết bị khác" (ngoài MVP).
+
+### 5.5 TMessage (trường quan trọng)
+`actionId, msgId, cliMsgId, msgType, uidFrom, idTo, dName, ts (chuỗi ms), status, content, ttl, cmd, st, at, realMsgId, quote?, propertyExt?, mentions? (nhóm: [{uid,pos,len,type}], type 1 = @All với uid "-1")`.
+- `content`: chuỗi (text, `msgType=="webchat"`) hoặc object `{title, description, href, thumb, childnumber, action, params (chuỗi JSON), type}` cho ảnh/file/link/sticker...
+- `msgType` thường gặp: `webchat`(text), `chat.photo`, `chat.sticker`, `share.file`, `chat.video.msg`, `chat.voice`, `chat.gif`, `chat.recommended`/`chat.link`, `chat.location.new`, `chat.doodle`, `chat.todo`, `group.poll`.
+- threadId 1-1 = `uidFrom=="0" ? idTo : uidFrom`; nhóm = `idTo`.
+- Undo content: `{globalMsgId, cliMsgId, deleteMsg, srcId, destId}` — `globalMsgId` là id tin bị thu hồi.
+- `quote`: `{ownerId, cliMsgId, globalMsgId, cliMsgType, ts, msg, attach, fromD, ttl}` (`ownerId` ép về chuỗi).
+
+### 5.6 Client → server qua WS
+| Mục đích | version/cmd/subCmd | data |
+|---|---|---|
+| Ping | 1 / 2 / 1 | `{"eventId": ms()}` (không có `req_id`). Gửi mỗi `settings.features.socket.ping_interval` ms, bắt đầu sau khi nhận cipher key. |
+| Tin cũ | 1 / 510 (User) hoặc 511 (Group) / 1 | `{"first":true,"lastId":<msgId|null>,"preIds":[],"req_id":"req_<n>"}` |
+| Reaction cũ | 1 / 610 (User) hoặc 611 (Group) / 1 | như trên |
+| Request có trả lời (sync 590/591/592) | 1 / cmd / sub | `{"data":{...},"reqId":"req_<n>"}`; trả lời cùng cmd, khớp `reqId` (ngoài MVP) |
+`req_<n>`: bộ đếm tăng dần theo kết nối listener.
+
+### 5.7 Đóng kết nối, reconnect, keepalive
+- Close code: `1000` thủ công, `1006` bất thường, `3000` duplicate connection, `3003` bị kick.
+- Reconnect (chỉ khi `start({retryOnClose:true})`): nếu `code ∈ settings.features.socket.close_and_retry_codes` và `retries[code].count < retries[code].max`:
+  `delay = times[count-1]` (hết mảng thì phần tử cuối; `times` có thể là số đơn). Nếu `code ∈ rotate_error_codes` và còn URL chưa dùng → chuyển sang `zpw_ws[++rotateCount]`. Sau `delay` ms mở lại (URL dựng lại với `t` mới).
+- Duplicate connection (3000): chỉ **một** kết nối web listener cho mỗi tài khoản; mở Zalo Web trên trình duyệt sẽ đá kết nối của Nhắn (và ngược lại). Nên báo người dùng, không tự reconnect vô hạn.
+- HTTP keepAlive (`GET chat[0]/keepalive?params=enc({imei})`, response **không mã hoá**, `{config_vesion}`) — zca-js **không tự gọi định kỳ**; `settings.keepalive.{alway_keepalive, keepalive_duration, time_deactive}` gợi ý chu kỳ (chưa chắc đơn vị, có lẽ giây).
+
+## 6. Bảng API cho MVP
+
+Ký hiệu: `X[0]` = `zpwServiceMap.X[0]`. Tất cả URL qua `make_url` (có `zpw_ver`, `zpw_type`). "enc" = `params` mã hoá (mục 4.3).
+Mặc định response mã hoá (mục 4.4) trừ khi ghi khác. Trường `imei` = `ctx.imei`, `language` = `ctx.language`.
+
+### 6.1 Tài khoản / phiên
+| API | Method & URL | Tham số (JSON trước khi mã hoá) | Response chính |
+|---|---|---|---|
+| getOwnId | — | — | `ctx.uid` (không gọi mạng) |
+| fetchAccountInfo | GET `profile[0]/api/social/profile/me-v2` (không params) | — | `{profile: User}` |
+| keepAlive | GET `chat[0]/keepalive?params=enc` | `{imei}` | **không mã hoá**: `{config_vesion}` |
+| logout | xem 3.5 | | |
+
+### 6.2 Danh bạ
+| API | Method & URL | Tham số | Response chính |
+|---|---|---|---|
+| getAllFriends | GET `profile[0]/api/social/friend/getfriends?params=enc` | `{incInvalid:1, page:1, count:20000, avatar_size:120, actiontime:0, imei}` | `User[]`: `userId, username, displayName, zaloName, avatar, bgavatar, cover, gender, dob, sdob, status, phoneNumber, isFr, isBlocked, lastActionTime, lastUpdateTime, isActive, type, isActivePC, isActiveWeb, isValid, globalId, accountStatus, createdTs, ...` |
+| getUserInfo | POST `profile[0]/api/social/friend/getprofiles/v2` | `{phonebook_version: extraVer.phonebook, friend_pversion_map: ["<uid>_0", ...], avatar_size, language, show_online_status:1, imei}` (uid chưa có `_` thì thêm `_0`) | `{changed_profiles: {<id>: User}, unchanged_profiles, phonebook_version}` (key có thể là uid hoặc `uid_0` — chưa chắc) |
+| findUser | GET `friend[0]/api/friend/profile/get?params=enc` | `{phone, avatar_size:240, language, imei, reqSrc:40}`; nếu `language=="vi"` và số bắt đầu `0` → đổi thành `84...` | `UserBasic {uid, zalo_name, display_name, avatar, cover, status, gender, dob, sdob, globalId}`; lỗi `216` có lẽ = không tìm thấy |
+| sendFriendRequest | POST `friend[0]/api/friend/sendreq` | `{toid, msg, reqsrc:30, imei, language, srcParams: JSON{"uidTo":toid}}` | `""` |
+| acceptFriendRequest | POST `friend[0]/api/friend/accept` | `{fid, language}` | `""` |
+| getFriendOnlines | GET `profile[0]/api/social/friend/onlines?params=enc` | `{imei}` | `{predefine[], ownerStatus, onlines:[{userId, status}]}` — `status` là chuỗi JSON, lấy `.status` bên trong |
+| lastOnline | GET `profile[0]/api/social/profile/lastOnline?params=enc` | `{uid, conv_type:1, imei}` | `{settings:{show_online_status}, lastOnline}` |
+
+### 6.3 Nhóm
+| API | Method & URL | Tham số | Response chính |
+|---|---|---|---|
+| getAllGroups | GET `group_poll[0]/api/group/getlg/v4` (không params) | — | `{version, gridVerMap: {<groupId>: <ver>}}` |
+| getGroupInfo | POST `group[0]/api/group/getmg-v2` | `{gridVerMap: JSON{"<gid>":0, ...}}` (giá trị là **chuỗi JSON**) | `{gridInfoMap: {<gid>: GroupInfo + memVerList, pendingApprove}, removedsGroup[], unchangedsGroup[]}`. GroupInfo: `groupId, name, desc, type, creatorId, version, avt, fullAvt, memberIds[], adminIds[], currentMems[], totalMember, maxMember, setting, createdTime, globalId, e2ee` |
+| getGroupMembersInfo | GET `profile[0]/api/social/group/members?params=enc` | `{friend_pversion_map: ["<uid>_0"]}` | `{profiles: {<id>: {id, displayName, zaloName, avatar, accountStatus, type, lastUpdateTime, globalId}}, unchangeds_profile}` |
+| createGroup | POST `group[0]/api/group/create/v2?params=enc` (**params trên query, body rỗng**) | `{clientId: ms(), gname: name hoặc String(ms()), gdesc:null, members[], membersTypes:[-1,...], nameChanged: 1 nếu có tên else 0, createLink:1, clientLang: language, imei, zsource:601}` | `{groupId, groupType, sucessMembers[] (sic), errorMembers[], error_data}` |
+| addUserToGroup | POST `group[0]/api/group/invite/v2` | `{grid, members[], memberTypes:[-1,...], imei, clientLang}` | `{errorMembers[], error_data}` |
+| removeUserFromGroup | POST `group[0]/api/group/kickout` | `{grid, members[], imei}` | `{errorMembers[]}` |
+| changeGroupName | POST `group[0]/api/group/updateinfo` | `{grid, gname, imei}` (tên rỗng → `String(ms())`) | `{status}` |
+| leaveGroup | POST `group[0]/api/group/leave` | `{grids:[gid], imei, silent:0|1, language}` | `{memberError[]}` |
+
+### 6.4 Tin nhắn
+| API | Method & URL | Tham số | Response chính |
+|---|---|---|---|
+| sendMessage text 1-1 | POST `chat[0]/api/message/sms?nretry=0` | `{message, clientId: ms(), imei, ttl:0, toid}` (+`textProperties`, `metaData`) | `{msgId}` |
+| sendMessage text nhóm | POST `group[0]/api/group/sendmsg?nretry=0`, hoặc `.../api/group/mention` nếu có `mentionInfo` | `{message, clientId, mentionInfo?: JSON[{pos,uid,len,type}], ttl:0, visibility:0, grid}` | `{msgId}` |
+| sendMessage quote | POST `chat[0]/api/message/quote` hoặc `group[0]/api/group/quote` (`?nretry=0`) | `{toid|grid, message, clientId, mentionInfo?, qmsgOwner: quote.uidFrom, qmsgId: quote.msgId, qmsgCliId: quote.cliMsgId, qmsgType: client_msg_type(quote.msgType), qmsgTs: quote.ts, qmsg: <text gốc hoặc "">, imei (chỉ 1-1), visibility:0 (nhóm), qmsgAttach: JSON (chỉ nhóm), qmsgTTL: quote.ttl, ttl:0}` | `{msgId}` |
+| sendSticker | POST `chat[0]/api/message/sticker?nretry=0` / `group[0]/api/group/sticker?nretry=0` | `{stickerId, cateId, type, clientId, imei, zsource:101, toid|grid}` | `{msgId}` |
+| forwardMessage | POST `file[0]/api/message/mforward` / `file[0]/api/group/mforward` | 1-1: `{toIds:[{clientId, toUid, ttl}], imei, ttl, msgType:"1", totalIds, msgInfo: JSON{message, reference?}, decorLog: JSON(...|null)}`; nhóm: `grids:[{clientId, grid, ttl}]` thay `toIds`, không có imei | `{success:[{clientId,msgId}], fail:[{clientId,error_code}]}` |
+| addReaction | POST `reaction[0]/api/message/reaction` / `reaction[0]/api/group/reaction` | `{react_list:[{message: JSON{rMsg:[{gMsgID: int(msgId), cMsgID: int(cliMsgId), msgType:1}], rIcon, rType, source}, clientId: ms()}], toid}` hoặc `{..., grid, imei}` | `{msgIds}` (có thể là chuỗi JSON) |
+| undo (thu hồi) | POST `chat[0]/api/message/undo` / `group[0]/api/group/undomsg` | `{msgId, clientId: ms(), cliMsgIdUndo: cliMsgId}` + 1-1 `toid` / nhóm `grid, visibility:0, imei` | `{status}` |
+| deleteMessage (xoá phía mình) | POST `chat[0]/api/message/delete` / `group[0]/api/group/deletemsg` | `{toid|grid, cliMsgId: ms(), msgs:[{cliMsgId, globalMsgId, ownerId, destId: threadId}], onlyMe: 0|1}` + `imei` nếu 1-1. 1-1 chỉ cho `onlyMe=1`; tin của mình xoá cho mọi người → dùng undo | `{status}` |
+| sendTypingEvent | POST `chat[0]/api/message/typing` / `group[0]/api/group/typing` | 1-1 `{toid, destType:3, imei}`; nhóm `{grid, imei}` | `{status}` |
+| sendSeenEvent | POST `chat[0]/api/message/seenv2?nretry=0` / `group[0]/api/group/seenv2?nretry=0` | `{msgInfos: JSON{data:[MI...], senderId|grid: threadId}}` + `imei` nếu nhóm. Tối đa 50 tin, cùng 1 thread | `{status}` |
+| sendDeliveredEvent | POST `chat[0]/api/message/deliveredv2` / `group[0]/api/group/deliveredv2` | `{msgInfos: JSON{seen:0|1, data:[MI...], grid? (nhóm)}}` + `imei` nếu nhóm. Tối đa 50 | `""` hoặc `{status}` |
+| getCloudMessage (lịch sử nhóm) | GET `group_cloud_message[0]/api/cm/getrecentv2` hoặc `.../api/cm/getoldv2` (`?params=enc&nretry=0`) | `{groupId (bỏ tiền tố "g"), globalMsgId: lastMsgId|"0", count:50, msgIds: [], imei, isOA?:1, src: lastMsgId ? 3 : 1}`; dùng `getoldv2` khi `isOld` của trang trước = 1 | `{groupMsgs[], lastMsgId, minMsgId, maxMsgId, hasMore, isOld, isFiltered, ...}`. Phân trang khi `hasMore==1`; dừng khi trang rỗng và (`isFiltered` hoặc `lastMsgId` không đổi); lỗi `-69` = hết |
+| getGroupChatHistory | GET `group[0]/api/group/history?params=enc` `{grid, count}` | **Đã bị Zalo gỡ** (zca-js đánh dấu deprecated) — không dùng | |
+| syncMessages | qua WS cmd 590/591/592 + WASM `libzproto` tải từ chat.zalo.me, cần xác nhận trên điện thoại | **Ngoài MVP** (cần chạy WASM của Zalo; không port được thuần Rust) | |
+
+`MI` (message info cho seen/delivered), từ một TMessage:
+```
+{ "cmi": cliMsgId, "gmi": msgId, "si": uidFrom, "di": (idTo == myUid ? "0" : idTo), "mt": msgType,
+  "st": 0, "at": 0, "cmd": 0, "ts": 0 }
+```
+(zca-js tính `st/at/cmd/ts` bằng biểu thức `x || 0 === x ? 0 : -1` → thực tế luôn ra `0` khi trường có giá trị, `-1` khi thiếu. Gửi `0` là đúng hành vi.)
+
+`client_msg_type(msgType)`: `webchat`→1, `chat.voice`→31, `chat.photo`→32, `chat.sticker`→36, `chat.doodle`→37, `chat.recommended`→38, `chat.link`→38, `chat.location.new`→43, `chat.video.msg`→44, `share.file`→46, `chat.gif`→49, khác→1.
+
+Quote — `qmsg`/`qmsgAttach`: nếu `quote.content` là chuỗi → `qmsg = content`, `qmsgAttach = JSON(quote.propertyExt)`; nếu `msgType=="chat.todo"` → `qmsg = JSON.parse(content.params).item.content`, attach = `{properties:{color:0,size:0,type:0,subType:0,ext:"{\"shouldParseLinkOrContact\":0}"}}`; ngược lại `qmsg=""`, attach = `content + {thumbUrl: content.thumb, oriUrl: content.href, normalUrl: content.href}`. zca-js từ chối quote `webchat` có content object và `group.poll`.
+
+Text style (tuỳ chọn): `textProperties = JSON{"styles":[{start,len,st}], "ver":0}`; `st` ∈ `b, i, u, s, c_db342e, c_f27806, c_f7b503, c_15a85f, f_13, f_18, lst_1, lst_2, ind_<n>0`.
+Urgency: `metaData = {urgency: 1|2}` (1 quan trọng, 2 khẩn cấp). Mention chỉ áp dụng cho nhóm; tổng `len` không vượt độ dài tin.
+
+### 6.5 Tiện ích
+| API | Method & URL | Tham số | Response |
+|---|---|---|---|
+| getStickers (gợi ý) | GET `sticker[0]/api/message/sticker/suggest/stickers?params=enc` | `{keyword, gif:1, guggy:0, imei}` | `{sugg_sticker:[{sticker_id,...}], sugg_guggy, sugg_gif}` |
+| getStickersDetail | GET `sticker[0]/api/message/sticker/sticker_detail?params=enc` (mỗi sticker 1 request) | `{sid}` | StickerDetail (`id, cateId, type, ...`) |
+| getPinConversations | GET `conversation[0]/api/pinconvers/list?params=enc` | `{imei}` | `{conversations: ["u<uid>"|"g<gid>"], version}` |
+| setPinnedConversations | POST `conversation[0]/api/pinconvers/updatev2` | `{actionType: 1 ghim | 2 bỏ ghim, conversations: ["u<id>" | "g<id>"]}` | `""` |
+| setMute | POST `profile[0]/api/social/profile/setmute` | `{toid, duration (giây; -1 = mãi mãi/bỏ tắt), action: 1 tắt | 3 bật lại, startTime: giây, muteType: 1 user | 2 nhóm, imei}` | `""` |
+
+### 6.6 Bảng reaction (`rIcon` → `rType`, `source` luôn 6)
+`/-heart`→5, `/-strong`→3, `:>`→0, `:o`→32, `:-((`→2, `:-h`→20, `:-*`→8, `:')`→7, `/-shit`→66, `/-rose`→120, `/-break`→65,
+`/-weak`→4, `;xx`→29, `;-/`→51, `;-)`→45, `/-fade`→121, `/-li`→67, `/-bd`→126, `/-bome`→127, `/-ok`→68, `/-v`→69,
+`/-thanks`→70, `/-punch`→71, `/-share`→72, `_()_`→73, `/-no`→131, `/-bad`→132, `/-loveu`→133, `--b`→1, `:((`→16,
+`x-)`→21, `8-)`→22, `;-d`→23, `b-)`→26, `:--|`→30, `p-(`→35, `:-bye`→36, `|-)`→38, `:wipe`→39, `:-dig`→42, `&-(`→44,
+`:handclap`→46, `>-|`→47, `:-f`→48, `:-l`→49, `:-r`→50, `;-x`→52, `:-o`→53, `;-s`→54, `;-a`→60, `:-<`→61, `:))`→62,
+`$-)`→63, `/-beer`→99. Bỏ reaction: `rIcon=""` → rType mặc định **-1**. Icon tuỳ ý: tự cấp `{rType, source, icon}`.
+
+## 7. Gửi file/ảnh
+
+### 7.1 Giới hạn (từ `settings.features.sharefile`)
+- `max_file`: số file tối đa mỗi lần gửi.
+- `max_size_share_file_v3` (MB): kích thước tối đa mỗi file (so với `size > v3 * 1024 * 1024`).
+- `restricted_ext_file[]`: phần mở rộng bị cấm (so với ext viết thường).
+- `chunk_size_file` (byte): kích thước chunk upload.
+
+Phân loại theo phần mở rộng: `jpg|jpeg|png|webp` → **image** (cần biết `width`, `height`, `size`); `mp4` → **video**; `gif` → luồng riêng (7.4); còn lại → **others**.
+
+### 7.2 Upload (`uploadAttachment`)
+```
+url_base = file[0] + "/api/" + (group ? "group/" : "message/")
+path     = image ? "photo_original/upload" : "asyncfile/upload"
+typeParam= group ? "11" : "2"
+clientId = ms()                                  // +1 cho mỗi file
+for file in files:
+    totalChunk = ceil(size / chunk_size_file)
+    p = { toid|grid: threadId,                     // key đầu tiên
+          totalChunk, fileName, clientId: clientId++, totalSize: size,
+          imei, isE2EE: 0, jxl: 0, chunkId: 1 }
+    for i in 0..totalChunk:
+        chunk = bytes[i*chunk_size .. min((i+1)*chunk_size, size)]
+        POST make_url(url_base + path, [("type", typeParam), ("params", encode_aes(secretKey, JSON(p)))])
+             body multipart/form-data: field "chunkContent", filename = fileName, Content-Type application/octet-stream
+        p.chunkId += 1
+```
+zca-js bắn **tất cả chunk song song** (Promise.all). Rust nên gửi tuần tự từng chunk (an toàn hơn; chưa kiểm chứng server có yêu cầu thứ tự không).
+
+Response mỗi chunk (đã giải mã): `{finished, clientFileId, chunkId, fileId?, photoId?, normalUrl?, hdUrl?, thumbUrl?}`.
+Chunk chưa xong thì `fileId`/`photoId` = `-1` (số hoặc chuỗi `"-1"`).
+- **image**: khi có `photoId != -1` → kết quả `{photoId, normalUrl, hdUrl, thumbUrl, clientFileId, chunkId, finished, width, height, totalSize, hdSize: totalSize}`.
+- **video/others**: response chỉ có `fileId`; URL file đến **qua WebSocket** event `cmd 601`, `control.content.act_type == "file_done"`, `content.fileId == fileId` → `fileUrl = content.data.url`. zca-js đăng ký callback theo `fileId` (TTL 5 phút). ⇒ **Listener phải đang chạy** trước khi upload file/video.
+  Kết quả: `{fileId, fileUrl, clientFileId, checksum: md5hex(toàn bộ file), totalSize, fileName}`.
+
+### 7.3 Gửi tin chứa attachment (`sendMessage` với `attachments`)
+- Nếu có text và (không phải 1 ảnh đơn jpg/jpeg/png/webp, hoặc có quote) → gửi **text riêng** trước (mục 6.4), sau đó gửi attachment không kèm text.
+- Một ảnh đơn có thể mang text làm `desc` (caption), và mention nếu nhóm.
+- URL gửi: `file[0]/api/{message|group}/` + `photo_original/send?` (image) hoặc `asyncfile/msg?` (video/others), query `nretry=0` (+zpw_ver/zpw_type). Body form `params=enc`.
+
+Params **image**:
+```
+{ photoId, clientId: String(clientId++), desc: text, width, height,
+  toid: String(threadId) (1-1) | grid: String(threadId) (nhóm),
+  rawUrl: normalUrl, hdUrl, thumbUrl,
+  oriUrl: normalUrl (chỉ nhóm) | normalUrl: normalUrl (chỉ 1-1),
+  hdSize: String(totalSize), zsource: -1, ttl: 0, jcp: "{\"convertible\":\"jxl\"}",
+  // nhiều ảnh (album):
+  groupLayoutId: String(ms()), isGroupLayout: 1, idInGroup: 0.., totalItemInGroup: n,
+  extMsgProp: "{\"groupMediaMsg\":{\"groupLayoutId\":\"<id>\"}}",
+  mentionInfo?: JSON(...) }
+```
+Params **video/others**:
+```
+{ fileId, checksum, checksumSha: "", extention: ext (sic, viết sai), totalSize, fileName,
+  clientId: clientFileId, fType: 1, fileCount: 0, fdata: "{}", toid|grid, fileUrl, zsource: -1, ttl: 0 }
+```
+Response: `{msgId}` cho mỗi attachment.
+(Video dạng "video player" có API riêng `sendVideo` — ngoài MVP; qua `sendMessage` video được gửi như file.)
+
+### 7.4 GIF
+1. `upthumb`: POST `file[0]/api/message/upthumb?params=enc{clientId: ms(), imei}` multipart field `fileContent` (filename `blob`, `image/png`) chứa chính file gif → `{url, hdUrl, fileId, clientFileId}`.
+2. POST `file[0]/api/{message|group}/gif?nretry=0&params=enc&type=1` multipart field `chunkContent` (toàn bộ file), params:
+   `{clientId: String(ms()), fileName, totalSize, width, height, msg, type:1, ttl:0, visibility:0 (nhóm), toid|grid, thumb: upthumb.url, checksum: md5hex(file), totalChunk:1, chunkId:1}`.
+
+## 8. Điểm dễ sai / mơ hồ
+
+**Mã hoá**
+1. Hai kiểu khoá: login dùng **UTF-8 bytes của chuỗi 32 ký tự** (AES-256); phiên dùng **base64-decode** `zpw_enk`. Nhầm là hỏng toàn bộ.
+2. IV luôn 16 byte 0 cho AES-CBC; padding PKCS#7; output base64 chuẩn (có `+ / =`) → phải percent-encode khi đặt vào query/form.
+3. `decode_aes`/`decrypt_resp` gọi `decodeURIComponent` **trước** base64 decode. Event WS: `encrypt==1` KHÔNG percent-decode, `2/3` có.
+4. AES-GCM của WS: nonce **16 byte**, AAD 16 byte, tag 16 byte cuối. Độ dài khoá `cipherKey` chưa xác minh → chọn theo độ dài.
+5. `encrypt_key`: `reverse(odd(zcid))` rồi mới cắt 12 — dễ làm ngược.
+6. `sign_key`: sắp xếp key theo thứ tự byte/UTF-16 (chữ hoa đứng trước chữ thường; không dùng so sánh theo locale); nối **giá trị** không có dấu phân cách; số in dạng thập phân như JS. `nretry/zpw_ver/zpw_type` không được ký.
+7. Test vector ở mục 9 sinh bằng `node:crypto` theo pseudo-code ở trên, **chưa** sinh từ chính zca-js/crypto-js → `tools/vectors` vẫn phải chạy zca-js thật để xác nhận.
+
+**HTTP / phiên**
+8. `getServerInfo` trả `setttings` (3 chữ t); fallback `settings`. Không thêm `zpw_ver/zpw_type` cho getServerInfo.
+9. Redirect: phải tự theo `Location` để lưu cookie từng bước (QR login). Đừng split `Set-Cookie` theo dấu phẩy.
+10. `keepAlive` là API duy nhất trong MVP có response **không mã hoá**.
+11. `data` sau giải mã đôi khi là chuỗi JSON lồng → parse 2 lần.
+12. `getStickers`/`getStickersDetail` trong zca-js dùng `${zpwServiceMap.sticker}` (cả mảng → chuỗi); với mảng 1 phần tử thì bằng `[0]`. Rust dùng `[0]`.
+13. `findUser` thêm `params` **hai lần** vào query (lỗi của zca-js, có vẻ vô hại); callback xử lý mã 216 thực tế không chạy vì lỗi đã ném trước.
+14. `getUserInfo`: ID phải có hậu tố `_0`; key trong `changed_profiles` chưa chắc có hậu tố hay không → xử lý cả hai.
+15. Group ID: `getCloudMessage` bỏ tiền tố `g`; `setPinnedConversations`/`getPinConversations` dùng `u<id>`/`g<id>`. Lưu ID thô không tiền tố trong DB.
+16. `getGroupChatHistory` đã chết; lịch sử nhóm dùng `getCloudMessage`. Lịch sử 1-1: chỉ có WS `requestOldMessages` (510) và `syncMessages` (WASM, ngoài MVP) — **khả năng lấy lịch sử 1-1 đầy đủ là hạn chế**, cần kiểm chứng live.
+17. `zpw_ver=695/zpw_type=30` là fallback; có thể lỗi thời → nên dò từ Zalo Web và cho cấu hình.
+
+**WebSocket**
+18. `cmd` là u16 LE ở byte 1..2; khung gửi phải đúng 4 byte header + JSON.
+19. Typing `action.data` thiếu `{}` bao ngoài.
+20. Reaction 612: `content` là chuỗi JSON; 610/611 zca-js không parse → kiểm tra kiểu trước khi parse.
+21. Event "self" (`uidFrom=="0"`) cần map `"0"` → uid của mình; `idTo=="0"` cũng vậy.
+22. Số nguyên lớn trong event (json-bigint) → đừng parse vào `f64`.
+23. Duplicate connection (cmd 3000 / close 3000): một tài khoản chỉ một web listener. Mở Zalo Web sẽ đá Nhắn.
+24. Reconnect: `close_and_retry_codes` có thể chứa code không có trong `retries` → zca-js sẽ lỗi; Rust phải kiểm tra tồn tại.
+25. Ping chỉ bắt đầu **sau** cipher key; reset khi mất kết nối.
+26. Ý nghĩa cmd 551 chưa rõ (zca-js xử lý giống 501).
+27. `group` event: bỏ `join_reject`; `fr` event: bỏ `req` (dùng `req_v2`).
+
+**Upload**
+28. Video/file cần WS `file_done`; không có listener → treo (zca-js không timeout, chỉ TTL callback 5 phút). Rust nên đặt timeout.
+29. Ảnh nhiều chunk: zca-js lấy response có `photoId != -1`; chưa rõ chunk trung gian có trả `photoId` thật hay không.
+30. `extention` (sai chính tả) là tên trường thật — đừng sửa.
+31. Seen/delivered: `st/at/cmd/ts` gửi `0` (xem 6.4); tối đa 50 tin, cùng một thread.
+
+**Rủi ro chung**
+32. Đây là API không chính thức; dùng sai nhịp (spam, gửi hàng loạt) có thể khiến tài khoản bị khoá. Áp rate limit ở `nhan-core`.
+33. Không log `imei`, cookie, `zpw_enk`, `cipherKey`, `params` đã mã hoá.
+
+## 9. Phụ lục: test vector tham khảo
+
+Sinh bằng `node:crypto` (Node 22) theo đúng pseudo-code mục 3.1 với dữ liệu **giả** — dùng để test sơ bộ, sau đó thay bằng vector từ `tools/vectors` (chạy zca-js thật).
+
+```
+userAgent           = "Mozilla/5.0 Test"
+imei                = "11111111-2222-4333-8444-555555555555-17d49486a296a06275c37b46b4dae139"   // md5hex(userAgent) ở cuối
+type=30, firstLaunchTime=1700000000000
+zcid                = "703CEE00A7F1D1ABE05D5C50E27DCFFF49BFB03F4769F44EF1A61C5157894319AAFC91CE938A7B28C250EC91FDA62FC92708B435A08582A663385DF1227CF805EA4AD5DEB01C5F4A68226B8DFFDA684B99479213B3DDA8172958783AF0C5F6E3"
+zcid_ext            = "a1b2c3d4e5"
+md5hex(zcid_ext).upper = "CB3BAE31BB1C443FBF3DB8889055F2FE"
+encryptKey          = "C3A3B14373E0AFDAE5553650A88978D3"
+payload             = {"computer_name":"Web","imei":"<imei ở trên>","language":"vi","ts":1700000000000}
+encode_aes_login(encryptKey, payload) =
+  "B8eIVVzh9EFbiiIbXrvvco/vDL9gR1Iqb5KvjhobIGruQT5x3JOpOp5dHWLFlURXdOfT6Vwg5zchMFVJ35XNuTK/WcCNXWo3Bcl6YIkETKR7R3sPdIyPgaN7u0Ro4DcLT9N4Vra677SuBncnivs4NdrnNb3JdZnLH5xzto5PIBXgPbCSxAHWkOKCCV6l1PH6"
+sign_key("getlogininfo", {zcid, zcid_ext, enc_ver:"v2", params:<chuỗi trên>, type:30, client_version:695})
+                    = "cdacc0537fc16dff2d7e006268c1c27e"
+secretKey (giả)     = "MDEyMzQ1Njc4OWFiY2RlZg=="   // base64 của "0123456789abcdef" → AES-128
+encode_aes(secretKey, {"imei":"<imei ở trên>"}) =
+  "cKgX6PczD/wjgs9IrHy9fRrfXjakGK2akjHHlmiaJpCKl/hJZj9IyrSD5bqNxqJupKKKEzQZPZyfollXkbqboMw4Oi1HNkj5XktaOvTIwdYLJ35YrgGk/2cebAYCh3G3"
+```

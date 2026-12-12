@@ -1,0 +1,107 @@
+use serde::{Deserialize, Serialize};
+
+use crate::Timestamp;
+
+/// ID người dùng / nhóm phía Zalo là chuỗi số (vd "1234567890123456789").
+pub type UserId = String;
+pub type ThreadId = String;
+pub type MessageId = String;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct User {
+    pub id: UserId,
+    pub display_name: String,
+    pub avatar_url: Option<String>,
+    pub phone: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadKind {
+    /// Hội thoại 1-1 (thread id = id người kia).
+    User,
+    Group,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Conversation {
+    pub id: ThreadId,
+    pub kind: ThreadKind,
+    pub title: String,
+    pub avatar_url: Option<String>,
+    pub last_message: Option<Message>,
+    pub unread_count: u32,
+    pub pinned: bool,
+    pub muted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Content {
+    Text {
+        text: String,
+    },
+    Image {
+        url: String,
+        thumb_url: Option<String>,
+        width: Option<u32>,
+        height: Option<u32>,
+    },
+    File {
+        url: String,
+        name: String,
+        size: u64,
+    },
+    Sticker {
+        id: u64,
+        category_id: u64,
+        url: Option<String>,
+    },
+    Link {
+        url: String,
+        title: Option<String>,
+    },
+    /// Tin hệ thống / loại chưa hỗ trợ: hiển thị mô tả thô.
+    Unsupported {
+        kind: String,
+        summary: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Reaction {
+    pub emoji: String,
+    pub user_ids: Vec<UserId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Message {
+    pub id: MessageId,
+    /// `cliMsgId` của Zalo, cần cho thu hồi / reaction.
+    pub client_id: String,
+    pub thread_id: ThreadId,
+    pub thread_kind: ThreadKind,
+    pub sender_id: UserId,
+    pub sender_name: Option<String>,
+    pub is_self: bool,
+    pub content: Content,
+    pub quote_id: Option<MessageId>,
+    pub reactions: Vec<Reaction>,
+    pub recalled: bool,
+    #[serde(with = "time::serde::rfc3339")]
+    pub sent_at: Timestamp,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn content_serializes_with_tag() {
+        let c = Content::Text {
+            text: "xin chào".into(),
+        };
+        let json = serde_json::to_string(&c).unwrap();
+        assert_eq!(json, r#"{"type":"text","text":"xin chào"}"#);
+    }
+}

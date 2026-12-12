@@ -1,0 +1,11 @@
+{
+  "name": "nhan-e2e",
+  "private": true,
+  "scripts": {
+    "screenshot": "node screenshot.mjs",
+    "test": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1"
+  }
+}
