@@ -5,10 +5,22 @@ version.workspace = true
 license.workspace = true
 
 [dependencies]
-# Phase 3: thêm `shared.workspace = true` và `uuid = { workspace = true, features = ["js"] }` (uuid cần nguồn random trên wasm)
 dioxus = { version = "0.7", features = ["router"] }
+shared.workspace = true
+time.workspace = true
+futures-channel = "0.3"
+futures-util = "0.3"
+# Chỉ bản desktop (dữ liệu thật):
+nhan-core = { path = "../core", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"], optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# OffsetDateTime::now_utc trên trình duyệt
+time = { workspace = true, features = ["wasm-bindgen"] }
 
 [features]
 default = ["web"]
+# Bản web: chỉ để phát triển giao diện với MockBackend (dữ liệu giả).
 web = ["dioxus/web"]
-desktop = ["dioxus/desktop"]
+# Bản desktop: RealBackend nối nhan-core (Zalo thật).
+desktop = ["dioxus/desktop", "dep:nhan-core", "dep:tokio"]
