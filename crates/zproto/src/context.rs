@@ -52,6 +52,8 @@ pub struct Session {
     pub user_agent: String,
     pub language: String,
     pub uid: String,
+    /// `loginInfo.send2me_id`: thread "Cloud của tôi" (gửi tin cho chính mình).
+    pub send2me_id: Option<String>,
     /// `zpw_enk` (base64) — khoá AES cho mọi tham số/response sau đăng nhập.
     pub(crate) secret_key: String,
     pub api_type: i32,

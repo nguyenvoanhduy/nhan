@@ -1,4 +1,12 @@
 //! Client API sau đăng nhập (`docs/protocol-notes.md` mục 4 và 6).
+//!
+//! Mỗi nhóm API nằm trong một file con với `impl Zalo { ... }` riêng:
+//! `friend` (danh bạ), `group` (nhóm), `message` (tin nhắn), `misc` (sticker, ghim, tắt thông báo).
+
+mod friend;
+mod group;
+mod message;
+mod misc;
 
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -11,8 +19,8 @@ use crate::{Error, Result, crypto, login};
 
 /// Phiên Zalo đã đăng nhập. Tạo bằng [`crate::login_cookie`].
 pub struct Zalo {
-    http: Client,
-    jar: Jar,
+    pub(crate) http: Client,
+    pub(crate) jar: Jar,
     pub session: Session,
 }
 

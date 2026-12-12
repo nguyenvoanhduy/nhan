@@ -1,7 +1,25 @@
 //! Kiểu dữ liệu thô của Zalo (serde). Trường không chắc chắn để `Option`/`default`.
+//!
+//! File con: `message` (tin nhắn, dùng chung cho API và listener), `event` (sự kiện WS),
+//! `friend`, `group`, `misc` — kiểu của từng nhóm API.
+
+pub mod event;
+pub mod friend;
+pub mod group;
+pub mod message;
+pub mod misc;
+
+pub use message::*;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
+
+/// Loại hội thoại (`ThreadType` của zca-js).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ThreadType {
+    User = 0,
+    Group = 1,
+}
 
 /// ID lúc là chuỗi, lúc là số → luôn `String`.
 pub fn de_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
@@ -11,6 +29,20 @@ pub fn de_id<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
         Value::Null => String::new(),
         other => other.to_string(),
     })
+}
+
+/// Như [`de_id`] nhưng `null`/chuỗi rỗng → `None`.
+pub fn de_opt_id<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    let s = de_id(d)?;
+    Ok((!s.is_empty()).then_some(s))
+}
+
+/// Chuỗi chứa JSON → parse; không parse được thì giữ nguyên chuỗi.
+pub fn parse_json_string(v: Value) -> Value {
+    match v {
+        Value::String(s) => serde_json::from_str(&s).unwrap_or(Value::String(s)),
+        v => v,
+    }
 }
 
 /// Hồ sơ người dùng (`fetchAccountInfo`, `getUserInfo`...).

@@ -338,6 +338,7 @@ pub async fn login_cookie(creds: &Credentials) -> Result<Zalo> {
         user_agent: creds.user_agent.clone(),
         language: creds.language.clone(),
         uid,
+        send2me_id: login_info.get("send2me_id").and_then(value_to_id),
         secret_key,
         api_type,
         api_version,
