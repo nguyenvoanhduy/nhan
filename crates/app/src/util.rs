@@ -124,24 +124,6 @@ pub fn fold(s: &str) -> String {
         .collect()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn base64_matches_rfc4648() {
-        assert_eq!(base64(b""), "");
-        assert_eq!(base64(b"f"), "Zg==");
-        assert_eq!(base64(b"fo"), "Zm8=");
-        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
-    }
-
-    #[test]
-    fn fold_strips_vietnamese_marks() {
-        assert_eq!(fold("Nhóm Dự Án Đẹp"), "nhom du an dep");
-    }
-}
-
 /// Nhật ký chẩn đoán (chỉ bản desktop): `%LOCALAPPDATA%\Nhan\logs\app.log`.
 /// Chỉ ghi sự kiện vòng đời / lỗi — KHÔNG ghi nội dung tin, cookie, khoá.
 pub fn app_log(msg: &str) {
@@ -165,4 +147,22 @@ pub fn app_log(msg: &str) {
     }
     #[cfg(not(feature = "desktop"))]
     let _ = msg;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base64_matches_rfc4648() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn fold_strips_vietnamese_marks() {
+        assert_eq!(fold("Nhóm Dự Án Đẹp"), "nhom du an dep");
+    }
 }
