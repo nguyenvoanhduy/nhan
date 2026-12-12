@@ -43,7 +43,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     println!("(bỏ qua 1 tin không chứa từ khoá)");
                     continue;
                 }
-                println!("NHẬN REALTIME: tin 1-1 chứa từ khoá (loại {}).", msg.msg_type);
+                println!(
+                    "NHẬN REALTIME: tin 1-1 chứa từ khoá (loại {}).",
+                    msg.msg_type
+                );
                 let thread = msg.thread_id(thread_type, me).to_owned();
                 zalo.send_message(
                     "Nhắn đã nhận tin của bạn qua realtime ✓ (tin trả lời tự động từ code Rust)",

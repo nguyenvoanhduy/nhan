@@ -9,6 +9,22 @@ license.workspace = true
 name = "nhan_core"
 
 [dependencies]
+aes-gcm = "0.10"
+directories = "6.0.0"
+hex = "0.4.3"
+keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
+rand = "0.9"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
 shared.workspace = true
+thiserror.workspace = true
+time.workspace = true
+tokio = { version = "1.54.2", features = ["rt", "sync", "time", "macros"] }
+tracing = "0.1.44"
+unicode-normalization = "0.1.26"
 zproto.workspace = true
-# Phase 2 thêm: tokio, rusqlite (bundled, FTS5), keyring, directories, tracing — xem PLAN.md mục 1.
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros"] }

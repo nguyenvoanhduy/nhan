@@ -13,6 +13,20 @@ pub struct User {
     pub display_name: String,
     pub avatar_url: Option<String>,
     pub phone: Option<String>,
+    /// Đã là bạn bè trên Zalo.
+    pub is_friend: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: ThreadId,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub creator_id: Option<UserId>,
+    pub admin_ids: Vec<UserId>,
+    pub member_ids: Vec<UserId>,
+    /// Tổng số thành viên (có thể lớn hơn member_ids.len() nếu chưa tải hết).
+    pub member_count: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -57,9 +71,24 @@ pub enum Content {
         category_id: u64,
         url: Option<String>,
     },
+    Video {
+        url: String,
+        thumb_url: Option<String>,
+        duration_ms: Option<u64>,
+    },
+    Voice {
+        url: String,
+        duration_ms: Option<u64>,
+    },
+    Gif {
+        url: String,
+        thumb_url: Option<String>,
+    },
     Link {
         url: String,
         title: Option<String>,
+        description: Option<String>,
+        thumb_url: Option<String>,
     },
     /// Tin hệ thống / loại chưa hỗ trợ: hiển thị mô tả thô.
     Unsupported {
@@ -74,6 +103,25 @@ pub struct Reaction {
     pub user_ids: Vec<UserId>,
 }
 
+/// @nhắc tên trong tin nhóm; user_id == "-1" là @Tất cả. pos/len tính theo UTF-16 như Zalo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mention {
+    pub user_id: UserId,
+    pub pos: u32,
+    pub len: u32,
+}
+
+/// Tin được trích dẫn khi trả lời (bản tóm tắt để hiển thị).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotePreview {
+    pub message_id: MessageId,
+    pub client_id: String,
+    pub sender_id: UserId,
+    pub sender_name: Option<String>,
+    /// Chữ của tin gốc, hoặc mô tả ngắn ("[Hình ảnh]"...).
+    pub text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Message {
     pub id: MessageId,
@@ -85,7 +133,8 @@ pub struct Message {
     pub sender_name: Option<String>,
     pub is_self: bool,
     pub content: Content,
-    pub quote_id: Option<MessageId>,
+    pub quote: Option<QuotePreview>,
+    pub mentions: Vec<Mention>,
     pub reactions: Vec<Reaction>,
     pub recalled: bool,
     #[serde(with = "time::serde::rfc3339")]
