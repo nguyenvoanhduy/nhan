@@ -8,6 +8,12 @@ mod group;
 mod message;
 mod misc;
 
+pub use message::{
+    CloudMessagePage, DestType, ForwardFail, ForwardPayload, ForwardReference, ForwardResult,
+    ForwardSuccess, MAX_MESSAGES_PER_SEND, MessageContent, MessageRef, ReactionIcon, TextStyle,
+    TextStyleKind, Urgency, client_msg_type, reaction_type,
+};
+
 use reqwest::Client;
 use serde_json::{Value, json};
 use url::Url;

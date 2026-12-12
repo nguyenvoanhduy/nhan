@@ -122,9 +122,11 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 - **DoD:** test vector xanh; test live `#[ignore]` đăng nhập QR bằng tài khoản phụ và in tên tài khoản
 
 ### Phase 2 — zproto: API dữ liệu + realtime
-- [ ] Bộ dựng request chung (query, `params` mã hoá, giải mã response, map `error_code` → `Error::Api`)
-- [ ] Các API ở mục 3 (trừ upload) — mỗi API: struct request/response serde + test parse JSON mẫu
-- [ ] `listen`: kết nối WS, giải khung nhị phân, giải nén/giải mã, phát `enum Event`; ping; tự reconnect có backoff; xử lý "đăng nhập nơi khác"
+- [x] Bộ dựng request chung (query, `params` mã hoá, giải mã response, map `error_code` → `Error::Api`)
+- [x] Các API ở mục 3 (trừ upload) — mỗi API: struct request/response serde + test parse JSON mẫu
+  (live 2026-12-12: mọi API đọc OK; `getFriendOnlines` trả HTTP 404 — Zalo đã gỡ; gửi/react/quote/undo/xoá/typing OK vào "Cloud của tôi";
+  API thay đổi danh bạ/nhóm, sticker, forward, seen/delivered chưa chạy live)
+- [x] `listen`: kết nối WS, giải khung nhị phân, giải nén (zlib/gzip)/giải mã, phát `enum Event`; ping; tự reconnect có backoff; `DuplicateConnection` không tự nối lại
 - **DoD:** test live: gửi tin từ điện thoại → `listen` nhận được; gửi tin từ code → điện thoại nhận được
 
 ### Phase 3 — nhan-core

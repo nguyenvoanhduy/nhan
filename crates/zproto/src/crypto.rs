@@ -231,10 +231,22 @@ fn aes_gcm16_decrypt(key: &[u8], buf: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
+/// Giải nén như `pako.inflate` (tự nhận header): gzip (`1f 8b`) hoặc zlib.
+fn inflate(data: &[u8]) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    let r = if data.starts_with(&[0x1f, 0x8b]) {
+        flate2::read::MultiGzDecoder::new(data).read_to_end(&mut out)
+    } else {
+        flate2::read::ZlibDecoder::new(data).read_to_end(&mut out)
+    };
+    r.map_err(|e| Error::Decode(format!("inflate: {e}")))?;
+    Ok(out)
+}
+
 /// `decodeEventData`: giải `data` của một event WebSocket theo `encrypt`:
 /// - 0: JSON thô
-/// - 1: base64 → zlib inflate
-/// - 2: percent-decode → base64 → AES-GCM → zlib inflate
+/// - 1: base64 → inflate (zlib hoặc gzip)
+/// - 2: percent-decode → base64 → AES-GCM → inflate
 /// - 3: percent-decode → base64 → AES-GCM (không nén)
 pub fn decode_event_data(encrypt: u8, data: &str, cipher_key_b64: Option<&str>) -> Result<Value> {
     let text = match encrypt {
@@ -255,11 +267,7 @@ pub fn decode_event_data(encrypt: u8, data: &str, cipher_key_b64: Option<&str>) 
             let bytes = if encrypt == 3 {
                 plain
             } else {
-                let mut out = Vec::new();
-                flate2::read::ZlibDecoder::new(plain.as_slice())
-                    .read_to_end(&mut out)
-                    .map_err(|e| Error::Decode(format!("zlib: {e}")))?;
-                out
+                inflate(&plain)?
             };
             String::from_utf8(bytes).map_err(|e| Error::Decode(e.to_string()))?
         }
@@ -291,5 +299,20 @@ mod tests {
     #[test]
     fn wrong_key_len_is_error() {
         assert!(aes_cbc_encrypt(&[0; 7], b"x").is_err());
+    }
+
+    #[test]
+    fn event_inflate_accepts_zlib_and_gzip() {
+        use flate2::Compression;
+        use std::io::Write;
+        let json = br#"{"data":{"a":1}}"#;
+        let mut z = flate2::write::ZlibEncoder::new(Vec::new(), Compression::default());
+        z.write_all(json).unwrap();
+        let mut g = flate2::write::GzEncoder::new(Vec::new(), Compression::default());
+        g.write_all(json).unwrap();
+        for buf in [z.finish().unwrap(), g.finish().unwrap()] {
+            let v = decode_event_data(1, &B64.encode(buf), None).unwrap();
+            assert_eq!(v["data"]["a"], 1);
+        }
     }
 }

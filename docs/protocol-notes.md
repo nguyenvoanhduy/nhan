@@ -280,6 +280,10 @@ fn aes_gcm_decrypt(buf):            // yêu cầu cipher_key có và buf.len() >
     return AES-GCM-decrypt(key, iv, aad, ct_tag, tag_len = 128 bit)
 ```
 `zlib_inflate`: zca-js dùng `pako.inflate` (mặc định tự nhận zlib/gzip header). Trong Rust dùng `flate2::ZlibDecoder`, fallback `GzDecoder`.
+**Live 2026-12-12:** server thực sự gửi payload **gzip** (`1f 8b`) cho cmd 501/510/612 — bắt buộc phải hỗ trợ gzip.
+Cũng thấy cmd **621/0** (không có trong zca-js, chưa rõ nghĩa). `settings.features.socket`: `ping_interval=180000`,
+`close_and_retry_codes=[5008,5007,3003,3000,5014,4002,5015,5017]` (1006 không nằm trong danh sách; `retries` có thêm khoá
+`cannot_reach_server`, `no_network`). `getFriendOnlines` (`profile[0]/api/social/friend/onlines`) trả HTTP 404.
 Rust `aes-gcm`: cần kiểu `AesGcm<Aes256, U16>` (nonce 16 byte).
 Kết quả giải mã là object; zca-js dùng `result.data` (gọi là `parsedData` dưới đây).
 JSON event được parse bằng `json-bigint` → số nguyên lớn phải giữ nguyên (Rust: `serde_json` với `arbitrary_precision`, hoặc kiểu ID chấp nhận số/chuỗi).

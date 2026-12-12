@@ -18,7 +18,10 @@ pub mod types;
 
 pub use api::Zalo;
 pub use context::{Credentials, Session};
+pub use listen::{ListenOptions, Listener};
 pub use login::{QrEvent, login_cookie, login_qr};
+pub use types::ThreadType;
+pub use types::event::Event;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -30,6 +33,10 @@ pub enum Error {
     Decode(String),
     #[error("lỗi mã hoá: {0}")]
     Crypto(String),
+    #[error("tham số không hợp lệ: {0}")]
+    InvalidInput(String),
+    #[error("lỗi WebSocket: {0}")]
+    WebSocket(String),
     #[error("lỗi mạng: {0}")]
     Http(String),
     #[error("đăng nhập thất bại: {0}")]

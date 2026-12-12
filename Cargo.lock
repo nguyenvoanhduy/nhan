@@ -5626,6 +5626,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "tokio-tungstenite"
+version = "0.28.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d25a406cddcc431a75d3d9afc6a7c0f7428d4891dd973e4d54c56b46127bf857"
+dependencies = [
+ "futures-util",
+ "log",
+ "rustls",
+ "rustls-native-certs",
+ "rustls-pki-types",
+ "tokio",
+ "tokio-rustls",
+ "tungstenite 0.28.0",
+]
+
+[[package]]
 name = "tokio-util"
 version = "0.7.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5878,6 +5894,7 @@ dependencies = [
  "native-tls",
  "rand 0.9.5",
  "rustls",
+ "rustls-pki-types",
  "sha1",
  "thiserror 2.0.21",
  "utf-8",
@@ -6967,6 +6984,7 @@ dependencies = [
  "cbc",
  "cookie_store",
  "flate2",
+ "futures-util",
  "hex",
  "keyring",
  "md-5",
@@ -6974,10 +6992,13 @@ dependencies = [
  "rand 0.9.5",
  "reqwest 0.13.5",
  "reqwest_cookie_store",
+ "rustls",
+ "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite",
  "url",
  "uuid",
 ]
