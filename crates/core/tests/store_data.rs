@@ -2,7 +2,7 @@
 //! Chỉ dùng dữ liệu giả, không mạng.
 
 use nhan_core::Error;
-use nhan_core::model::{Content, Group, Message, ThreadKind, User};
+use nhan_core::model::{Content, Group, Message, SendStatus, ThreadKind, User};
 use nhan_core::store::{SCHEMA_VERSION, Store, ThreadMeta};
 use shared::Timestamp;
 
@@ -48,6 +48,7 @@ fn msg(id: &str, thread: &str, kind: ThreadKind, sender: &str, text: &str, ms: i
         mentions: vec![],
         reactions: vec![],
         recalled: false,
+        status: SendStatus::Sent,
         sent_at: ts(ms),
     }
 }

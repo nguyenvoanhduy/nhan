@@ -44,6 +44,7 @@ fn photo() {
             thumb_url: Some("https://photo.example.invalid/thumb/abc.jpg".into()),
             width: Some(1280),
             height: Some(960),
+            caption: None,
         }
     );
     // Không có href → lấy params.hd; kích thước dạng chuỗi.
@@ -55,6 +56,7 @@ fn photo() {
             thumb_url: None,
             width: Some(640),
             height: Some(480),
+            caption: None,
         }
     );
 }
@@ -113,6 +115,7 @@ fn video_voice_gif() {
             url: "https://video.example.invalid/v.mp4".into(),
             thumb_url: Some("https://video.example.invalid/v.jpg".into()),
             duration_ms: Some(15500),
+            caption: None,
         }
     );
     let c = json!({"href": "https://voice.example.invalid/a.m4a", "params": "{\"duration\":4200}"});
@@ -275,6 +278,7 @@ fn previews() {
                 thumb_url: None,
                 width: None,
                 height: None,
+                caption: None,
             },
             "[Hình ảnh]",
         ),
@@ -291,6 +295,7 @@ fn previews() {
                 url: "u".into(),
                 thumb_url: None,
                 duration_ms: None,
+                caption: None,
             },
             "[Video]",
         ),

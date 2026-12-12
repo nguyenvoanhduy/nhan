@@ -47,6 +47,9 @@ pub struct Conversation {
     pub unread_count: u32,
     pub pinned: bool,
     pub muted: bool,
+    /// Lần hoạt động gần nhất (tin cuối hoặc cập nhật từ máy chủ).
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_activity: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -60,6 +63,8 @@ pub enum Content {
         thumb_url: Option<String>,
         width: Option<u32>,
         height: Option<u32>,
+        #[serde(default)]
+        caption: Option<String>,
     },
     File {
         url: String,
@@ -75,6 +80,8 @@ pub enum Content {
         url: String,
         thumb_url: Option<String>,
         duration_ms: Option<u64>,
+        #[serde(default)]
+        caption: Option<String>,
     },
     Voice {
         url: String,
@@ -103,7 +110,19 @@ pub struct Reaction {
     pub user_ids: Vec<UserId>,
 }
 
-/// @nhắc tên trong tin nhóm; user_id == "-1" là @Tất cả. pos/len tính theo UTF-16 như Zalo.
+/// Trạng thái gửi của tin mình gửi (tin người khác luôn `Sent`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendStatus {
+    #[default]
+    Sent,
+    /// Đang chờ máy chủ xác nhận.
+    Pending,
+    /// Gửi thất bại (có thể gửi lại).
+    Failed,
+}
+
+/// `@nhắc tên` trong tin nhóm; `user_id == "-1"` là @Tất cả. `pos`/`len` tính theo UTF-16 như Zalo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mention {
     pub user_id: UserId,
@@ -137,6 +156,8 @@ pub struct Message {
     pub mentions: Vec<Mention>,
     pub reactions: Vec<Reaction>,
     pub recalled: bool,
+    #[serde(default)]
+    pub status: SendStatus,
     #[serde(with = "time::serde::rfc3339")]
     pub sent_at: Timestamp,
 }

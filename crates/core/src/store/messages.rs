@@ -8,7 +8,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use shared::Timestamp;
-use shared::model::{Content, Message, MessageId, Reaction};
+use shared::model::{Content, Message, MessageId, Reaction, SendStatus};
 
 use super::{
     Store, from_json, kind_from_str, kind_to_str, ms_to_ts, search, threads, to_json, ts_to_ms,
@@ -59,7 +59,7 @@ impl From<&Message> for MessageCursor {
 
 /// Cột đọc tin nhắn, bảng có bí danh `m`. Thứ tự phải khớp `MessageRow::read`.
 pub(super) const MESSAGE_COLS: &str = "m.id, m.client_id, m.thread_id, m.thread_kind, m.sender_id, \
-     m.sender_name, m.is_self, m.content, m.quote, m.mentions, m.reactions, m.recalled, m.sent_at_ms";
+     m.sender_name, m.is_self, m.content, m.quote, m.mentions, m.reactions, m.recalled, m.sent_at_ms, m.pending";
 
 /// Dòng thô; JSON/thời điểm giải mã ngoài closure của rusqlite để lỗi ra `Error::Data`.
 pub(super) struct MessageRow {
@@ -76,6 +76,8 @@ pub(super) struct MessageRow {
     reactions: String,
     recalled: bool,
     sent_at_ms: i64,
+    /// 0 = đã gửi, 1 = chờ gửi, 2 = gửi lỗi.
+    pending: i64,
 }
 
 impl MessageRow {
@@ -95,6 +97,7 @@ impl MessageRow {
             reactions: r.get(at + 10)?,
             recalled: r.get(at + 11)?,
             sent_at_ms: r.get(at + 12)?,
+            pending: r.get(at + 13)?,
         })
     }
 
@@ -125,6 +128,11 @@ impl MessageRow {
             sender_name: self.sender_name,
             is_self: self.is_self,
             recalled: self.recalled,
+            status: match self.pending {
+                1 => SendStatus::Pending,
+                2 => SendStatus::Failed,
+                _ => SendStatus::Sent,
+            },
         })
     }
 }
@@ -186,7 +194,7 @@ fn pending_of(
     Ok(conn
         .prepare_cached(
             "SELECT seq, id FROM messages
-             WHERE thread_id = ?1 AND client_id = ?2 AND is_self = 1 AND pending = 1
+             WHERE thread_id = ?1 AND client_id = ?2 AND is_self = 1 AND pending IN (1, 2)
              LIMIT 1",
         )?
         .query_row([thread_id, client_id], |r| Ok((r.get(0)?, r.get(1)?)))
@@ -364,9 +372,34 @@ impl Store {
         Ok(self
             .conn
             .prepare_cached("SELECT pending FROM messages WHERE id = ?1")?
-            .query_row([message_id], |r| r.get::<_, bool>(0))
+            .query_row([message_id], |r| r.get::<_, i64>(0).map(|p| p == 1))
             .optional()?
             .unwrap_or(false))
+    }
+
+    /// Đổi trạng thái tin chờ gửi `(thread_id, client_id)`: `Failed` khi gửi lỗi, `Pending` khi
+    /// gửi lại. Trả `false` nếu không còn bản chờ (đã xác nhận). `Sent` dùng `confirm_sent`.
+    pub fn set_send_status(
+        &self,
+        thread_id: &str,
+        client_id: &str,
+        status: SendStatus,
+    ) -> Result<bool> {
+        let flag = match status {
+            SendStatus::Pending => 1,
+            SendStatus::Failed => 2,
+            SendStatus::Sent => {
+                return Err(Error::Data("dùng confirm_sent để đánh dấu đã gửi".into()));
+            }
+        };
+        Ok(self
+            .conn
+            .prepare_cached(
+                "UPDATE messages SET pending = ?3
+                 WHERE thread_id = ?1 AND client_id = ?2 AND is_self = 1 AND pending IN (1, 2)",
+            )?
+            .execute(params![thread_id, client_id, flag])?
+            > 0)
     }
 
     /// Đánh dấu thu hồi: xoá nội dung / trích dẫn / nhắc tên (tôn trọng ý người gửi), gỡ khỏi

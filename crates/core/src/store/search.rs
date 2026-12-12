@@ -217,7 +217,8 @@ mod tests {
                 url: "https://example.invalid/i".into(),
                 thumb_url: None,
                 width: None,
-                height: None
+                height: None,
+                caption: None,
             }),
             ""
         );

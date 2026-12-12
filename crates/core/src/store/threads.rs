@@ -74,7 +74,7 @@ fn conversations_sql() -> String {
                 END,
                 COALESCE(CASE WHEN t.kind = 'group' THEN g.avatar_url ELSE u.avatar_url END,
                          t.avatar_url),
-                t.unread_count, t.pinned, t.muted,
+                t.unread_count, t.pinned, t.muted, t.last_activity_ms,
                 {MESSAGE_COLS}
          FROM threads t
          LEFT JOIN users u       ON t.kind = 'user'  AND u.id = t.id
@@ -95,6 +95,7 @@ struct ConversationRow {
     unread_count: u32,
     pinned: bool,
     muted: bool,
+    last_activity_ms: i64,
     last: Option<MessageRow>,
 }
 
@@ -108,7 +109,8 @@ impl ConversationRow {
             unread_count: r.get(4)?,
             pinned: r.get(5)?,
             muted: r.get(6)?,
-            last: MessageRow::read_opt(r, 7)?,
+            last_activity_ms: r.get(7)?,
+            last: MessageRow::read_opt(r, 8)?,
         })
     }
 
@@ -122,6 +124,9 @@ impl ConversationRow {
             unread_count: self.unread_count,
             pinned: self.pinned,
             muted: self.muted,
+            last_activity: (self.last_activity_ms > 0)
+                .then(|| ms_to_ts(self.last_activity_ms))
+                .transpose()?,
         })
     }
 }

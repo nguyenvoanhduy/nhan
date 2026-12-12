@@ -2,7 +2,7 @@
 //! và tìm kiếm FTS5 không dấu. Chỉ dùng dữ liệu giả, không mạng.
 
 use nhan_core::Error;
-use nhan_core::model::{Content, Mention, Message, QuotePreview, Reaction, ThreadKind};
+use nhan_core::model::{Content, Mention, Message, QuotePreview, Reaction, SendStatus, ThreadKind};
 use nhan_core::store::{InsertOutcome, MessageCursor, Store, fold_vietnamese};
 use shared::Timestamp;
 
@@ -26,6 +26,7 @@ fn msg(id: &str, thread: &str, sender: &str, text: &str, ms: i64) -> Message {
         mentions: vec![],
         reactions: vec![],
         recalled: false,
+        status: SendStatus::Sent,
         sent_at: ts(ms),
     }
 }
@@ -34,8 +35,31 @@ fn msg(id: &str, thread: &str, sender: &str, text: &str, ms: i64) -> Message {
 fn pending(temp_id: &str, thread: &str, client_id: &str, text: &str, ms: i64) -> Message {
     Message {
         client_id: client_id.into(),
+        status: SendStatus::Pending,
         ..msg(temp_id, thread, "me", text, ms)
     }
+}
+
+#[test]
+fn send_status_failed_then_retry_then_confirm() {
+    let s = Store::open_in_memory().unwrap();
+    s.insert_pending(&pending("local-9", "a", "cli-9", "x", 1_000))
+        .unwrap();
+    let status = |id: &str| s.message(id).unwrap().unwrap().status;
+    assert_eq!(status("local-9"), SendStatus::Pending);
+    assert!(s.set_send_status("a", "cli-9", SendStatus::Failed).unwrap());
+    assert_eq!(status("local-9"), SendStatus::Failed);
+    assert!(!s.is_pending("local-9").unwrap());
+    assert!(
+        s.set_send_status("a", "cli-9", SendStatus::Pending)
+            .unwrap()
+    );
+    assert!(s.set_send_status("a", "cli-9", SendStatus::Sent).is_err());
+    assert!(s.confirm_sent("a", "cli-9", "srv-9", None).unwrap());
+    assert_eq!(status("srv-9"), SendStatus::Sent);
+    assert!(!s.set_send_status("a", "cli-9", SendStatus::Failed).unwrap());
+    let conv = s.conversation("a").unwrap().unwrap();
+    assert!(conv.last_activity.is_some());
 }
 
 fn ids(msgs: &[Message]) -> Vec<&str> {
@@ -92,6 +116,7 @@ fn roundtrip_every_content_kind() {
             thumb_url: Some("https://example.invalid/t.jpg".into()),
             width: Some(640),
             height: Some(480),
+            caption: Some("Chú thích".into()),
         },
         Content::File {
             url: "https://example.invalid/f".into(),
@@ -107,6 +132,7 @@ fn roundtrip_every_content_kind() {
             url: "https://example.invalid/v.mp4".into(),
             thumb_url: None,
             duration_ms: Some(9_000),
+            caption: None,
         },
         Content::Voice {
             url: "https://example.invalid/a.m4a".into(),
@@ -184,7 +210,10 @@ fn pending_then_server_echo_is_deduped() {
     assert_eq!(s.insert_pending(&p2).unwrap(), InsertOutcome::Duplicate);
 
     // Tiếng vọng từ máy chủ: id thật, thời điểm máy chủ.
-    let echo = pending("srv-1", "a", "cli-1", "đang gửi", T0 + 50);
+    let echo = Message {
+        status: SendStatus::Sent,
+        ..pending("srv-1", "a", "cli-1", "đang gửi", T0 + 50)
+    };
     assert_eq!(
         s.insert_message(&echo, true).unwrap(),
         InsertOutcome::Confirmed

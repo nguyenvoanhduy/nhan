@@ -18,7 +18,8 @@
 use serde_json::Value;
 use shared::Timestamp;
 use shared::model::{
-    Content, Group, Mention, Message, MessageId, QuotePreview, ThreadId, ThreadKind, User, UserId,
+    Content, Group, Mention, Message, MessageId, QuotePreview, SendStatus, ThreadId, ThreadKind,
+    User, UserId,
 };
 use zproto::ThreadType;
 use zproto::api::MessageRef;
@@ -260,6 +261,7 @@ fn photo(kind: &str, c: &Value) -> Content {
             thumb_url: thumb,
             width: u32_field(&params, &["width"]).or_else(|| u32_field(c, &["width"])),
             height: u32_field(&params, &["height"]).or_else(|| u32_field(c, &["height"])),
+            caption: str_field(c, "title"),
         },
         None => unsupported(kind, label::IMAGE.to_owned()),
     }
@@ -307,6 +309,7 @@ fn video(kind: &str, c: &Value) -> Content {
             url,
             thumb_url: str_field(c, "thumb").or_else(|| str_field(&params, "thumbUrl")),
             duration_ms: num_field(&params, "duration"),
+            caption: str_field(c, "title"),
         },
         None => unsupported(kind, label::VIDEO.to_owned()),
     }
@@ -483,6 +486,7 @@ pub fn message_from_raw(raw: &RawMessage, kind: ThreadType, own_uid: &str) -> Me
             .unwrap_or_default(),
         reactions: Vec::new(),
         recalled: raw.undo().is_some(),
+        status: SendStatus::Sent,
         sent_at: timestamp_from_ms(raw.ts_ms()),
     }
 }
