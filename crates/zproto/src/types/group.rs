@@ -137,8 +137,8 @@ pub struct GroupInfo {
     pub total_member: Option<i64>,
     #[serde(deserialize_with = "de_opt_num")]
     pub max_member: Option<i64>,
-    #[serde(deserialize_with = "de_null_default")]
-    pub setting: GroupSetting,
+    /// `None` khi Zalo không gửi (vd nhóm chưa đổi) — khác với "mọi cờ = 0".
+    pub setting: Option<GroupSetting>,
     #[serde(deserialize_with = "de_opt_num")]
     pub created_time: Option<i64>,
     #[serde(deserialize_with = "de_opt_num")]
@@ -228,6 +228,104 @@ pub struct LeaveGroupResponse {
     pub member_error: Vec<Value>,
 }
 
+// ------------------------------------------------------------ Phase 6.5: quản trị nhóm
+
+/// Người chờ duyệt vào nhóm (`getPendingGroupMembers`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PendingGroupMember {
+    #[serde(deserialize_with = "de_id")]
+    pub uid: String,
+    /// Tên hiển thị.
+    pub dpn: Option<String>,
+    pub avatar: Option<String>,
+    pub user_submit: Option<Value>,
+}
+
+/// Response `getPendingGroupMembers` (GET `group[0]/api/group/pending-mems/list`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PendingGroupMembers {
+    #[serde(deserialize_with = "de_opt_num")]
+    pub time: Option<i64>,
+    #[serde(deserialize_with = "de_null_default")]
+    pub users: Vec<PendingGroupMember>,
+}
+
+/// Mã kết quả từng người của `reviewPendingMemberRequest`.
+pub mod review_status {
+    pub const SUCCESS: i64 = 0;
+    pub const NOT_IN_PENDING_LIST: i64 = 170;
+    pub const ALREADY_IN_GROUP: i64 = 178;
+    pub const INSUFFICIENT_PERMISSION: i64 = 166;
+}
+
+/// Response `reviewPendingMemberRequest`: `uid → mã` ([`review_status`]).
+pub type ReviewPendingResponse = HashMap<String, i64>;
+
+/// `reviewPendingMemberRequest`: map `uid → mã` (số hoặc chuỗi số; lạ → `-1`).
+pub fn parse_review_pending(v: Value) -> ReviewPendingResponse {
+    match v {
+        Value::Object(m) => m
+            .into_iter()
+            .map(|(k, v)| {
+                let code = match v {
+                    Value::Number(n) => n.as_i64().unwrap_or(-1),
+                    Value::String(s) => s.trim().parse().unwrap_or(-1),
+                    _ => -1,
+                };
+                (k, code)
+            })
+            .collect(),
+        _ => HashMap::new(),
+    }
+}
+
+/// Response `getGroupLinkDetail` / `enableGroupLink`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroupLinkDetail {
+    pub link: Option<String>,
+    #[serde(deserialize_with = "de_opt_num")]
+    pub expiration_date: Option<i64>,
+    /// 1 = đang bật, 0 = tắt.
+    #[serde(deserialize_with = "de_num")]
+    pub enabled: i64,
+}
+
+impl GroupLinkDetail {
+    /// Link khi đang bật và khác rỗng.
+    pub fn active_link(&self) -> Option<&str> {
+        self.link
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| self.enabled != 0 && !l.is_empty())
+    }
+}
+
+/// Response `changeGroupOwner`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChangeGroupOwnerResponse {
+    #[serde(deserialize_with = "de_opt_num")]
+    pub time: Option<i64>,
+}
+
+/// Tham số `updateGroupSettings` (cờ bật/tắt). `addMemberOnly`, `bannFeature`, `dirtyMedia`,
+/// `banDuration` luôn gửi `0` như zca-js.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GroupSettingsUpdate {
+    pub block_name: bool,
+    pub sign_admin_msg: bool,
+    pub set_topic_only: bool,
+    pub enable_msg_history: bool,
+    pub join_appr: bool,
+    pub lock_create_post: bool,
+    pub lock_create_poll: bool,
+    pub lock_send_msg: bool,
+    pub lock_view_member: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,8 +383,9 @@ mod tests {
         assert_eq!(g.total_member, Some(3));
         assert_eq!(g.admin_ids, vec!["2"]);
         assert_eq!(g.current_mems[0].d_name.as_deref(), Some("A"));
-        assert_eq!(g.setting.block_name, 1);
-        assert_eq!(g.setting.enable_msg_history, 1);
+        let setting = g.setting.as_ref().unwrap();
+        assert_eq!(setting.block_name, 1);
+        assert_eq!(setting.enable_msg_history, 1);
         assert_eq!(g.mem_ver_list.len(), 3);
         assert!(g.pending_approve.as_ref().unwrap().uids.is_empty());
     }
@@ -316,5 +415,47 @@ mod tests {
         assert_eq!(c.status, Some(0));
         let l: LeaveGroupResponse = serde_json::from_value(json!({ "memberError": [] })).unwrap();
         assert!(l.member_error.is_empty());
+    }
+    #[test]
+    fn parse_admin_responses() {
+        let v = json!({"time": 1700000000000u64, "users": [
+            {"uid": "1000000000000000007", "dpn": "Người chờ", "avatar": "https://a.example.invalid/x.jpg", "user_submit": null}
+        ]});
+        let r: PendingGroupMembers = serde_json::from_value(v).unwrap();
+        assert_eq!(r.users.len(), 1);
+        assert_eq!(r.users[0].uid, "1000000000000000007");
+        assert_eq!(r.users[0].dpn.as_deref(), Some("Người chờ"));
+        let r: PendingGroupMembers = serde_json::from_value(json!({"users": null})).unwrap();
+        assert!(r.users.is_empty());
+
+        let m = parse_review_pending(json!({"1": 0, "2": "170", "3": 178, "4": null}));
+        assert_eq!(m["1"], review_status::SUCCESS);
+        assert_eq!(m["2"], review_status::NOT_IN_PENDING_LIST);
+        assert_eq!(m["3"], review_status::ALREADY_IN_GROUP);
+        assert_eq!(m["4"], -1);
+        assert!(parse_review_pending(json!("")).is_empty());
+
+        let l: GroupLinkDetail = serde_json::from_value(
+            json!({"link": "https://zalo.me/g/abcdef", "expiration_date": 0, "enabled": 1}),
+        )
+        .unwrap();
+        assert_eq!(l.active_link(), Some("https://zalo.me/g/abcdef"));
+        let off: GroupLinkDetail = serde_json::from_value(json!({"enabled": 0})).unwrap();
+        assert_eq!(off.active_link(), None);
+        let off: GroupLinkDetail =
+            serde_json::from_value(json!({"link": "https://zalo.me/g/x", "enabled": "0"})).unwrap();
+        assert_eq!(off.active_link(), None);
+
+        let o: ChangeGroupOwnerResponse = serde_json::from_value(json!({"time": 5})).unwrap();
+        assert_eq!(o.time, Some(5));
+    }
+
+    #[test]
+    fn group_info_without_setting() {
+        let r: GroupInfo =
+            serde_json::from_value(json!({"groupId": "1", "setting": null})).unwrap();
+        assert!(r.setting.is_none());
+        let r: GroupInfo = serde_json::from_value(json!({"groupId": "1"})).unwrap();
+        assert!(r.setting.is_none());
     }
 }

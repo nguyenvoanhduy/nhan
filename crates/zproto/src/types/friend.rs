@@ -42,6 +42,11 @@ pub fn de_opt_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::E
     })
 }
 
+/// Như [`de_opt_bool`] nhưng thiếu/`null`/lạ → `false`.
+pub fn de_bool<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(de_opt_bool(d)?.unwrap_or_default())
+}
+
 /// `null` → giá trị mặc định (mảng rỗng, map rỗng...).
 pub fn de_null_default<'de, D, T>(d: D) -> Result<T, D::Error>
 where
@@ -350,6 +355,60 @@ pub struct SentFriendRequestInfo {
 /// Response `getSentFriendRequest`: `uid → lời mời`.
 pub type SentFriendRequests = HashMap<String, SentFriendRequest>;
 
+// ------------------------------------------------------------ Phase 6.5: tên gợi nhớ, nhóm chung
+
+/// Một tên gợi nhớ (`getAliasList`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AliasItem {
+    #[serde(deserialize_with = "de_id")]
+    pub user_id: String,
+    #[serde(deserialize_with = "de_id")]
+    pub alias: String,
+}
+
+/// Response `getAliasList` (GET `alias[0]/api/alias/list`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AliasList {
+    #[serde(deserialize_with = "de_null_default")]
+    pub items: Vec<AliasItem>,
+    #[serde(deserialize_with = "super::de_opt_id")]
+    pub update_time: Option<String>,
+}
+
+/// Response `getRelatedFriendGroup`: `uid bạn → [id nhóm chung]`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RelatedFriendGroups {
+    #[serde(deserialize_with = "de_related_map")]
+    pub group_relateds: HashMap<String, Vec<String>>,
+}
+
+/// `{uid: [gid...]}`; id nhóm là chuỗi hoặc số, `null` → rỗng.
+fn de_related_map<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<HashMap<String, Vec<String>>, D::Error> {
+    let m: Option<HashMap<String, Value>> = Option::deserialize(d)?;
+    Ok(m.unwrap_or_default()
+        .into_iter()
+        .map(|(k, v)| {
+            let ids = match v {
+                Value::Array(items) => items
+                    .into_iter()
+                    .filter_map(|v| match v {
+                        Value::String(s) if !s.is_empty() => Some(s),
+                        Value::Number(n) => Some(n.to_string()),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            (k, ids)
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,5 +582,27 @@ mod tests {
         let t: T = serde_json::from_value(json!({"n": null, "ids": null})).unwrap();
         assert_eq!(t.n, 0);
         assert!(t.ids.is_empty());
+    }
+    #[test]
+    fn parse_alias_list_and_related_groups() {
+        let v = json!({"items": [{"userId": "1000000000000000001", "alias": "Anh Hai"},
+                                 {"userId": 1000000000000000002u64, "alias": ""}],
+                       "updateTime": "1700000000000"});
+        let r: AliasList = serde_json::from_value(v).unwrap();
+        assert_eq!(r.items.len(), 2);
+        assert_eq!(r.items[0].alias, "Anh Hai");
+        assert_eq!(r.items[1].user_id, "1000000000000000002");
+        assert_eq!(r.update_time.as_deref(), Some("1700000000000"));
+        let r: AliasList = serde_json::from_value(json!({"items": null})).unwrap();
+        assert!(r.items.is_empty());
+
+        let v = json!({"groupRelateds": {"1000000000000000001": ["5000000000000000001", 5000000000000000002u64],
+                                          "1000000000000000003": null}});
+        let r: RelatedFriendGroups = serde_json::from_value(v).unwrap();
+        assert_eq!(
+            r.group_relateds["1000000000000000001"],
+            vec!["5000000000000000001", "5000000000000000002"]
+        );
+        assert!(r.group_relateds["1000000000000000003"].is_empty());
     }
 }

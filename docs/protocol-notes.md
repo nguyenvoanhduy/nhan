@@ -423,6 +423,61 @@ Urgency: `metaData = {urgency: 1|2}` (1 quan trọng, 2 khẩn cấp). Mention c
 `:handclap`→46, `>-|`→47, `:-f`→48, `:-l`→49, `:-r`→50, `;-x`→52, `:-o`→53, `;-s`→54, `;-a`→60, `:-<`→61, `:))`→62,
 `$-)`→63, `/-beer`→99. Bỏ reaction: `rIcon=""` → rType mặc định **-1**. Icon tuỳ ý: tự cấp `{rType, source, icon}`.
 
+### 6.7 Phase 6.5: bình chọn, hồ sơ, tên gợi nhớ, quản trị nhóm, bảng tin, thẻ phân loại
+Nguồn: `apis/*.js` + `models/{Board,Label}.d.ts` của zca-js 2.4.0. Code: `zproto/src/api/{board,profile,group}.rs`,
+kiểu ở `zproto/src/types/{board,group,friend}.rs`. "Live" = đã gọi thật (chỉ đọc) bằng tài khoản phụ ngày 2026-12-14
+(`cargo test -p zproto --test live_phase65 -- --ignored --nocapture`, chỉ in số lượng/cờ).
+
+| API | Method & URL | Tham số | Response chính |
+|---|---|---|---|
+| getPollDetail | POST `group[0]/api/poll/detail` | `{poll_id, imei}` | `PollDetail {creator, question, options:[{content, votes, voted, voters[], option_id}], joined, closed, poll_id, allow_multi_choices, allow_add_new_option, is_anonymous, poll_type, created_time, updated_time, expired_time (0 = không hạn), is_hide_vote_preview, num_vote}` (chưa live: tài khoản phụ không ở nhóm nào) |
+| votePoll | GET `group[0]/api/poll/vote` | `{poll_id, option_ids:[...], imei}` — `option_ids` là **toàn bộ** lựa chọn sau khi bấm (rỗng = rút phiếu) | `{options: PollOption[]}` |
+| createPoll | POST `group[0]/api/poll/create` | `{group_id, question, options:[str], expired_time (ms, 0 = không hạn), pinAct:false, allow_multi_choices, allow_add_new_option, is_hide_vote_preview, is_anonymous, poll_type:0, src:1, imei}` | `PollDetail` |
+| lockPoll | POST `group[0]/api/poll/end` | `{poll_id, imei}` | `""` |
+| getListBoard | GET `group_board[0]/api/board/list` | `{group_id, board_type:0, page, count, last_id:0, last_type:0, imei}` | `{items:[{boardType 1 ghi chú / 2 tin ghim / 3 bình chọn, data}], count}`; `data` = `TopicDetail {id, type, color, emoji, startTime, duration, params (chuỗi JSON: title, msg_type, global_msg_id, senderUid…), creatorId, editorId, createTime, editTime, repeat}` hoặc `PollDetail` |
+| createNote | POST `group_board[0]/api/board/topic/createv2` | `{grid, type:0, color:-16777216, emoji:"", startTime:-1, duration:-1, params: JSON{title}, repeat:0, src:1, imei, pinAct: 0/1}` | `TopicDetail` |
+| getLabels | GET `label[0]/api/convlabel/get` | `{imei}` | `{labelData (**chuỗi JSON**: [{id, text, textKey, conversations[], color "#rrggbb", offset, emoji, createTime}]), version, lastUpdateTime}`. **Live**: decode OK, 6 thẻ mặc định, version 1, chưa thẻ nào gắn hội thoại |
+| updateLabels | POST `label[0]/api/convlabel/update` | `{labelData: JSON(LabelData[]), version (= version hiện tại), imei}` | như getLabels (version mới) |
+| getAliasList | GET `alias[0]/api/alias/list` | `{page, count, imei}` | `{items:[{userId, alias}], updateTime}`. **Live**: decode OK (0 tên) |
+| changeFriendAlias | GET `alias[0]/api/alias/update` | `{friendId, alias, imei}` | `""` |
+| removeFriendAlias | GET `alias[0]/api/alias/remove` | `{friendId}` | `""` |
+| removeFriend / blockUser / unblockUser | POST `friend[0]/api/friend/{remove,block,unblock}` | `{fid, imei}` | `""` |
+| getRelatedFriendGroup | POST `friend[0]/api/friend/group/related` | `{friend_ids: JSON["<uid>"], imei}` | `{groupRelateds: {<uid>: [gid...]}}`. **Live**: decode OK (bạn không có nhóm chung → không có khoá) |
+| getUserInfo (bổ sung) | xem 6.2 | | **Live**: `sdob` dạng `"dd/mm/yyyy"`, `gender` 0 nam / 1 nữ, `isFr` 1, `isBlocked` 0/1 có mặt với bạn bè; `status` (giới thiệu) có thể vắng |
+| lastOnline | xem 6.2 | | **Live**: `lastOnline` có giá trị, `settings.show_online_status` true |
+| updateProfile | POST `profile[0]/api/social/profile/update` | `{profile: JSON{name, dob:"YYYY-MM-DD", gender: 0 nam / 1 nữ}, biz: "{}", language}` | `""` |
+| updateProfileBio | POST `profile[0]/api/social/profile/status` | `{status}` — zca-js gửi `params` **cả trên query lẫn body** | `""` |
+| changeAccountAvatar | POST multipart `file[0]/api/profile/upavatar` (`params` trên query) | `{avatarSize:120, clientId: uid + "HH:MM DD/MM/YYYY", language, metaData: JSON{origin:{width,height}, processed:{width,height,size}}}`; trường file `fileContent`, tên `blob`, `image/jpeg` | `""` |
+| addGroupDeputy / removeGroupDeputy | GET `group[0]/api/group/admins/{add,remove}` | `{grid, members:[uid], imei}` | `""` |
+| changeGroupOwner | GET `group[0]/api/group/change-owner` | `{grid, newAdminId, imei, language}` | `{time}` |
+| updateGroupSettings | GET `group[0]/api/group/setting/update` | `{blockName, signAdminMsg, setTopicOnly, enableMsgHistory, joinAppr, lockCreatePost, lockCreatePoll, lockSendMsg, lockViewMember (0/1), bannFeature:0, dirtyMedia:0, banDuration:0, blocked_members:[], grid, imei}` | `""` |
+| changeGroupAvatar | POST multipart `file[0]/api/group/upavatar` | `{grid, avatarSize:120, clientId: "g"+gid+"HH:MM DD/MM/YYYY", imei, originWidth, originHeight}`; file như trên | `""` |
+| getPendingGroupMembers | GET `group[0]/api/group/pending-mems/list` | `{grid, imei}` | `{time, users:[{uid, dpn, avatar, user_submit}]}` |
+| reviewPendingMemberRequest | GET `group[0]/api/group/pending-mems/review` | `{grid, members:[uid], isApprove: 0/1}` | map `uid → mã`: 0 OK, 170 không còn trong danh sách chờ, 178 đã ở trong nhóm, 166 không đủ quyền |
+| getGroupLinkDetail | GET `group[0]/api/group/link/detail` | `{grid, imei}` | `{link, expiration_date, enabled (0/1)}` |
+| enableGroupLink | GET `group[0]/api/group/link/new` | `{grid, imei}` | `{link, expiration_date, enabled}` |
+| disableGroupLink | GET `group[0]/api/group/link/disable` | `{grid}` (không imei) | `""` |
+| disperseGroup | POST `group[0]/api/group/disperse` | `{grid, imei}` | `""` |
+
+`getGroupInfo.setting` (nay đọc vào `Group.settings`, lưu bảng `group_settings`, migration v3): `{blockName, signAdminMsg,
+addMemberOnly, setTopicOnly, enableMsgHistory, joinAppr, lockCreatePost, lockCreatePoll, lockSendMsg, lockViewMember,
+bannFeature, dirtyMedia, banDuration}` (0/1). Có thể `null` → giữ cài đặt đã lưu.
+
+Điểm **đoán / chưa kiểm chứng** (không có mẫu live; zca-js chỉ mô tả phía gửi):
+- `LabelData.conversations`: đoán 1-1 = `"<uid>"`, nhóm = `"g<gid>"` (đọc được cả `"u<uid>"`). Khi ghi, Nhắn dùng tiền tố `u`
+  cho 1-1 chỉ nếu dữ liệu sẵn có đang dùng `u`.
+- `clientId` của ảnh đại diện: zca-js ghép giờ **địa phương** (`HH:MM DD/MM/YYYY`); Nhắn dùng UTC (chỉ là định danh phía client).
+- Tin nhận: `group.poll` — id bình chọn tìm (sâu ≤ 4 tầng, cả chuỗi JSON lồng) theo khoá `pollId`/`poll_id` trong `params`;
+  không có id → hiển thị như cũ (`[Bình chọn] …`). Danh thiếp `chat.recommended` + `action` "*.user" — uid ở
+  `params.contactUid`/`userId`/`uid` hoặc `description` toàn số; không có uid → `[Danh thiếp] tên`. `chat.location.new` —
+  toạ độ `params.latitude/longitude` (hoặc `lat/lng`), tiêu đề `title`, địa chỉ `description`. `chat.todo` — tiêu đề
+  `params.item.content`, thời điểm `item.dueDate`/`remindTime`/`startTime`; nhắc hẹn nhóm đoán là msgType chứa `remind`.
+- Sự kiện nhóm (`update_board`, `remind_topic`… ) có `groupTopic`/`topic` với `params.pollId` → làm mới bình chọn.
+
+Media trên máy (không phải API Zalo): ảnh hiển thị được tải **không kèm cookie** về `media/<sha256(url)>.<đuôi ảnh>`
+(tối đa 20 MB/tệp, 3 luồng song song, lỗi thì thử lại sau 10 phút). Webview desktop đọc qua URL tương đối
+`/nhan-media/<tên tệp>` (asset handler `nhan-media` của Dioxus, tên tệp chỉ `[A-Za-z0-9._-]`).
+
 ## 7. Gửi file/ảnh
 
 ### 7.1 Giới hạn (từ `settings.features.sharefile`)

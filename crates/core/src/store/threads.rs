@@ -62,7 +62,8 @@ pub(super) fn bump_activity(conn: &Connection, id: &str, ms: i64) -> Result<()> 
 
 /// Truy vấn danh sách hội thoại. 7 cột hội thoại rồi tới `MESSAGE_COLS` của tin mới nhất.
 ///
-/// Tên: hội thoại 1-1 ưu tiên `threads.title` (tên gợi nhớ) rồi tới `users.display_name`;
+/// Tên: hội thoại 1-1 ưu tiên tên gợi nhớ (`aliases`), rồi `threads.title` (vd "Cloud của
+/// tôi"), rồi `users.display_name`;
 /// nhóm ưu tiên `chat_groups.name` (luôn mới nhất sau `upsert_groups`) rồi tới `threads.title`;
 /// cuối cùng là id. Ảnh: ưu tiên ảnh của người dùng / nhóm, rồi `threads.avatar_url`.
 fn conversations_sql() -> String {
@@ -70,7 +71,8 @@ fn conversations_sql() -> String {
         "SELECT t.id, t.kind,
                 CASE WHEN t.kind = 'group'
                      THEN COALESCE(NULLIF(g.name, ''), NULLIF(t.title, ''), t.id)
-                     ELSE COALESCE(NULLIF(t.title, ''), NULLIF(u.display_name, ''), t.id)
+                     ELSE COALESCE(NULLIF(a.alias, ''), NULLIF(t.title, ''),
+                                   NULLIF(u.display_name, ''), t.id)
                 END,
                 COALESCE(CASE WHEN t.kind = 'group' THEN g.avatar_url ELSE u.avatar_url END,
                          t.avatar_url),
@@ -78,6 +80,7 @@ fn conversations_sql() -> String {
                 {MESSAGE_COLS}
          FROM threads t
          LEFT JOIN users u       ON t.kind = 'user'  AND u.id = t.id
+         LEFT JOIN aliases a     ON t.kind = 'user'  AND a.user_id = t.id
          LEFT JOIN chat_groups g ON t.kind = 'group' AND g.id = t.id
          LEFT JOIN messages m    ON m.seq = (
              SELECT m2.seq FROM messages m2 WHERE m2.thread_id = t.id
@@ -273,6 +276,10 @@ impl Store {
         let msgs = tx.execute("DELETE FROM messages WHERE thread_id = ?1", [thread_id])?;
         let threads = tx.execute("DELETE FROM threads WHERE id = ?1", [thread_id])?;
         let groups = tx.execute("DELETE FROM chat_groups WHERE id = ?1", [thread_id])?;
+        tx.execute(
+            "DELETE FROM group_settings WHERE group_id = ?1",
+            [thread_id],
+        )?;
         tx.commit()?;
         Ok(msgs + threads + groups > 0)
     }

@@ -547,7 +547,7 @@ fn attachment_url(file_service: &str, kind: ThreadType, path: &str) -> String {
 }
 
 /// Boundary kiểu thư viện `form-data`: 26 dấu `-` + 24 chữ số ngẫu nhiên.
-fn new_boundary() -> String {
+pub(super) fn new_boundary() -> String {
     let mut rng = rand::rng();
     let digits: String = (0..24)
         .map(|_| char::from(b'0' + rng.random_range(0..10u8)))
@@ -558,6 +558,17 @@ fn new_boundary() -> String {
 /// Thân `multipart/form-data` một trường tệp (`Content-Type: application/octet-stream`).
 /// Tên tệp giữ nguyên UTF-8; `"`, CR, LF được percent-encode như trình duyệt.
 fn multipart_body(boundary: &str, field: &str, file_name: &str, data: &[u8]) -> Vec<u8> {
+    multipart_body_typed(boundary, field, file_name, "application/octet-stream", data)
+}
+
+/// Như [`multipart_body`] với `Content-Type` của phần tệp tuỳ chọn (vd `image/jpeg`).
+pub(super) fn multipart_body_typed(
+    boundary: &str,
+    field: &str,
+    file_name: &str,
+    content_type: &str,
+    data: &[u8],
+) -> Vec<u8> {
     let safe = file_name
         .replace('"', "%22")
         .replace('\r', "%0D")
@@ -566,7 +577,7 @@ fn multipart_body(boundary: &str, field: &str, file_name: &str, data: &[u8]) -> 
     out.extend_from_slice(
         format!(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; \
-             filename=\"{safe}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+             filename=\"{safe}\"\r\nContent-Type: {content_type}\r\n\r\n"
         )
         .as_bytes(),
     );

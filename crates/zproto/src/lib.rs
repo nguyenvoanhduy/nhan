@@ -14,6 +14,7 @@ pub mod crypto;
 mod http;
 pub mod listen;
 pub mod login;
+pub mod media;
 pub mod types;
 
 pub use api::Zalo;

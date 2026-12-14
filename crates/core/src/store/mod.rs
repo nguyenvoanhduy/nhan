@@ -6,6 +6,8 @@
 //! Bố cục:
 //! - `schema`: migrations nhúng trong code, áp dụng theo `PRAGMA user_version`.
 //! - `contacts`: người dùng (`users`), nhóm (`chat_groups`), lời mời kết bạn (`friend_requests`).
+//! - `extras` (Phase 6.5): tên gợi nhớ (`aliases`), cài đặt nhóm (`group_settings`), thẻ phân
+//!   loại (kv [`LABELS_KEY`]), tra nhóm của bình chọn.
 //! - `threads`: siêu dữ liệu hội thoại (`threads`) và `list_conversations`.
 //! - `messages`: tin nhắn (chèn idempotent, tin chờ gửi → xác nhận, thu hồi, xoá, reaction, phân trang).
 //! - `search`: FTS5 trên chữ đã bỏ dấu tiếng Việt (`fold_vietnamese`).
@@ -14,6 +16,7 @@
 //! `Reaction` và danh sách id là cột JSON (serde) vì không cần truy vấn theo chúng.
 
 mod contacts;
+mod extras;
 mod messages;
 mod schema;
 mod search;
@@ -30,6 +33,7 @@ use shared::model::{Settings, ThreadKind};
 
 use crate::{Error, Result};
 
+pub use extras::{LABELS_KEY, StoredLabels};
 pub use messages::{InsertOutcome, MessageCursor};
 pub use schema::SCHEMA_VERSION;
 pub use search::fold_vietnamese;
@@ -128,6 +132,8 @@ impl Store {
              DELETE FROM chat_groups;
              DELETE FROM users;
              DELETE FROM friend_requests;
+             DELETE FROM aliases;
+             DELETE FROM group_settings;
              DELETE FROM kv WHERE key <> '{SETTINGS_KEY}';
              COMMIT;
              VACUUM;"

@@ -27,6 +27,7 @@ use zproto::{Event, ListenOptions, Listener, QrEvent, ThreadType, Zalo};
 
 use crate::bus::{AppEvent, ConnectionState, EventBus, local_message_id};
 use crate::mapping::{self, Change};
+use crate::media::MediaCache;
 use crate::paths::AppPaths;
 use crate::ratelimit::RateLimiter;
 use crate::session::{KEYRING_SERVICE, SessionStore};
@@ -66,8 +67,17 @@ const FR_TREATED_AS_ACCEPT: i64 = 222;
 
 /// Khoá giới hạn tốc độ chung cho lời mời kết bạn (không phải công cụ kết bạn hàng loạt).
 const FRIEND_REQUEST_LIMIT_KEY: &str = "friend-request";
-/// Khoá giới hạn tốc độ chung cho thao tác quản lý nhóm.
+/// Khoá giới hạn tốc độ chung cho thao tác quản lý nhóm (cả bình chọn, ghi chú).
 const GROUP_ACTION_LIMIT_KEY: &str = "group-action";
+/// Khoá giới hạn tốc độ chung cho thao tác hồ sơ / quan hệ (tên gợi nhớ, chặn, huỷ kết bạn,
+/// sửa hồ sơ, ảnh đại diện, thẻ phân loại).
+const PROFILE_ACTION_LIMIT_KEY: &str = "profile-action";
+
+// Phase 6.5: các nhóm hàm của `Core` tách theo file (cùng quyền truy cập nội bộ của module này).
+mod board;
+mod group_admin;
+mod local_media;
+mod profile;
 
 /// Lõi ứng dụng; nhân bản rẻ (Arc).
 #[derive(Clone)]
@@ -95,6 +105,10 @@ struct Inner {
     /// Thư mục dữ liệu (cho dung lượng / xoá cache media). `None` khi ghép bằng
     /// [`Core::with_parts`] (test) — khi đó chỉ tính được dung lượng file CSDL.
     paths: Option<AppPaths>,
+    /// Cache ảnh theo URL (`None` khi không biết thư mục dữ liệu).
+    media: Option<MediaCache>,
+    /// Bình chọn → nhóm (biết được từ tin, bảng tin, lúc tạo).
+    poll_groups: Mutex<HashMap<u64, ThreadId>>,
 }
 
 fn now() -> OffsetDateTime {
@@ -164,7 +178,11 @@ impl Core {
                 online: AtomicBool::new(false),
                 last_client_ms: Mutex::new(0),
                 sticker_cache: Mutex::new(HashMap::new()),
+                media: paths
+                    .as_ref()
+                    .map(|p| MediaCache::new(p.media_cache_dir.clone())),
                 paths,
+                poll_groups: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -362,6 +380,11 @@ impl Core {
             })?;
         }
 
+        self.sync_aliases(&zalo).await;
+        if let Err(e) = self.refresh_labels().await {
+            tracing::warn!("không lấy được thẻ phân loại: {e}");
+        }
+
         match zalo.get_pin_conversations().await {
             Ok(pins) => self.with_store(|s| {
                 for (t, id) in pins.threads() {
@@ -493,6 +516,11 @@ impl Core {
                 }
                 self.emit(AppEvent::ContactsChanged);
                 self.emit(AppEvent::ConversationsChanged);
+                self.emit(AppEvent::GroupChanged { group_id });
+            }
+            Change::PollUpdated { group_id, poll_id } => {
+                self.remember_poll_group(poll_id, &group_id);
+                self.emit(AppEvent::PollChanged { poll_id });
             }
             Change::GroupLeft { group_id } => self.forget_group(&group_id)?,
             Change::FriendRequestReceived { user_id, message } => {
@@ -628,6 +656,12 @@ impl Core {
         let is_open = open.as_deref() == Some(msg.thread_id.as_str());
         let count_unread = !history && !is_open;
         let out = self.with_store(|s| s.insert_message(&msg, count_unread))?;
+        if let Content::Poll { poll_id, .. } = &msg.content {
+            self.remember_poll_group(*poll_id, &msg.thread_id);
+            if out != crate::store::InsertOutcome::Duplicate {
+                self.emit(AppEvent::PollChanged { poll_id: *poll_id });
+            }
+        }
         use crate::store::InsertOutcome;
         match out {
             InsertOutcome::Inserted => {
@@ -1578,6 +1612,9 @@ impl Core {
         let Some(paths) = self.inner.paths.as_ref() else {
             return Ok(0);
         };
+        if let Some(m) = &self.inner.media {
+            m.forget_known();
+        }
         let dir = &paths.media_cache_dir;
         let entries = match std::fs::read_dir(dir) {
             Ok(e) => e,

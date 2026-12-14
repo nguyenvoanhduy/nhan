@@ -7,10 +7,12 @@
 //! - `paths`: thư mục dữ liệu của ứng dụng.
 //! - `engine` (`Core`): đăng nhập, đồng bộ, realtime → Store → `bus` (`AppEvent`), gửi tin.
 //! - `ratelimit`: giới hạn tốc độ gửi.
+//! - `media`: cache ảnh theo URL, lưu tệp về máy, mở thư mục chứa (Phase 6.5).
 
 pub mod bus;
 mod engine;
 pub mod mapping;
+pub mod media;
 pub mod paths;
 pub mod ratelimit;
 pub mod session;

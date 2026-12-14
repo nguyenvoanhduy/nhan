@@ -26,8 +26,9 @@ use nhan_core::session::SessionStore;
 use nhan_core::store::{MessageCursor, Store};
 use nhan_core::{Core, QrEvent};
 use shared::model::{
-    Conversation, FoundUser, FriendRequest, Group, Mention, Message, OutgoingFile, Settings,
-    StickerInfo, ThreadKind, User,
+    BoardItem, Conversation, FoundUser, FriendRequest, Gender, Group, GroupSettings, Label,
+    Mention, Message, NewPoll, OutgoingFile, PollDetail, Settings, StickerInfo, ThreadKind, User,
+    UserProfile,
 };
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::broadcast::error::RecvError;
@@ -127,7 +128,11 @@ impl RealBackend {
                     open_core()
                 };
                 match core {
-                    Ok(core) => Ok(Engine { rt: Some(rt), core }),
+                    Ok(core) => {
+                        // Asset handler `/nhan-media/…` của webview phục vụ từ thư mục này.
+                        super::media::set_media_dir(core.media_cache_dir().map(Path::to_path_buf));
+                        Ok(Engine { rt: Some(rt), core })
+                    }
                     Err(e) => {
                         rt.shutdown_background();
                         Err(e)
@@ -167,6 +172,18 @@ impl RealBackend {
             let _ = tx.send(fut.await);
         });
         Box::pin(async move { rx.await.unwrap_or_else(|_| Err(TASK_CANCELLED.to_owned())) })
+    }
+
+    /// Như [`Self::run`] cho hàm của `Core` trả `nhan_core::Result`.
+    fn run_core<T, F>(&self, f: impl FnOnce(Core) -> F) -> BoxFut<'_, BResult<T>>
+    where
+        T: Send + 'static,
+        F: Future<Output = nhan_core::Result<T>> + Send + 'static,
+    {
+        self.run(move |core| {
+            let fut = f(core);
+            async move { fut.await.map_err(|e| friendly(&e)) }
+        })
     }
 }
 
@@ -633,6 +650,182 @@ impl Backend for RealBackend {
             move |core| async move { core.clear_cache().map(|_| ()).map_err(|e| friendly(&e)) },
         )
     }
+
+    // ---------------------------------------------------------------- Phase 6.5
+
+    fn media_src(&self, url: &str) -> String {
+        match &self.engine {
+            Ok(engine) => {
+                // Tải nền cần ngữ cảnh runtime (UI gọi từ luồng của Dioxus).
+                let _guard = engine.handle().enter();
+                engine.core.media_src(url)
+            }
+            Err(_) => url.to_owned(),
+        }
+    }
+
+    fn save_media(&self, url: &str, file_name: &str) -> BoxFut<'_, BResult<String>> {
+        let (url, file_name) = (url.to_owned(), file_name.to_owned());
+        self.run_core(move |core| async move {
+            core.save_media(&url, &file_name)
+                .await
+                .map(|p| p.to_string_lossy().into_owned())
+        })
+    }
+
+    fn reveal_path(&self, path: &str) -> BResult<()> {
+        self.core()?.reveal_path(path).map_err(|e| friendly(&e))
+    }
+
+    fn poll(&self, poll_id: u64) -> BoxFut<'_, BResult<PollDetail>> {
+        self.run_core(move |core| async move { core.poll(poll_id).await })
+    }
+
+    fn vote_poll(&self, poll_id: u64, option_ids: Vec<u64>) -> BoxFut<'_, BResult<PollDetail>> {
+        self.run_core(move |core| async move { core.vote_poll(poll_id, &option_ids).await })
+    }
+
+    fn create_poll(&self, group_id: &str, poll: NewPoll) -> BoxFut<'_, BResult<u64>> {
+        let group_id = group_id.to_owned();
+        self.run_core(move |core| async move { core.create_poll(&group_id, &poll).await })
+    }
+
+    fn lock_poll(&self, poll_id: u64) -> BoxFut<'_, BResult<()>> {
+        self.run_core(move |core| async move { core.lock_poll(poll_id).await })
+    }
+
+    fn user_profile(&self, user_id: &str) -> BoxFut<'_, BResult<UserProfile>> {
+        let user_id = user_id.to_owned();
+        self.run_core(move |core| async move { core.user_profile(&user_id).await })
+    }
+
+    fn remove_friend(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let user_id = user_id.to_owned();
+        self.run_core(move |core| async move { core.remove_friend(&user_id).await })
+    }
+
+    fn set_blocked(&self, user_id: &str, blocked: bool) -> BoxFut<'_, BResult<()>> {
+        let user_id = user_id.to_owned();
+        self.run_core(move |core| async move { core.set_blocked(&user_id, blocked).await })
+    }
+
+    fn set_alias(&self, user_id: &str, alias: Option<String>) -> BoxFut<'_, BResult<()>> {
+        let user_id = user_id.to_owned();
+        self.run_core(move |core| async move { core.set_alias(&user_id, alias.as_deref()).await })
+    }
+
+    fn update_my_profile(
+        &self,
+        name: String,
+        dob: Option<String>,
+        gender: Gender,
+        bio: Option<String>,
+    ) -> BoxFut<'_, BResult<()>> {
+        self.run_core(move |core| async move {
+            core.update_my_profile(&name, dob.as_deref(), gender, bio.as_deref())
+                .await
+        })
+    }
+
+    fn change_my_avatar(&self, image: OutgoingFile) -> BoxFut<'_, BResult<()>> {
+        self.run_core(move |core| async move { core.change_my_avatar(image).await })
+    }
+
+    fn set_group_deputy(
+        &self,
+        group_id: &str,
+        user_id: &str,
+        deputy: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let (group_id, user_id) = (group_id.to_owned(), user_id.to_owned());
+        self.run_core(move |core| async move {
+            core.set_group_deputy(&group_id, &user_id, deputy).await
+        })
+    }
+
+    fn transfer_group_owner(&self, group_id: &str, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let (group_id, user_id) = (group_id.to_owned(), user_id.to_owned());
+        self.run_core(
+            move |core| async move { core.transfer_group_owner(&group_id, &user_id).await },
+        )
+    }
+
+    fn update_group_settings(
+        &self,
+        group_id: &str,
+        settings: GroupSettings,
+    ) -> BoxFut<'_, BResult<()>> {
+        let group_id = group_id.to_owned();
+        self.run_core(
+            move |core| async move { core.update_group_settings(&group_id, settings).await },
+        )
+    }
+
+    fn change_group_avatar(&self, group_id: &str, image: OutgoingFile) -> BoxFut<'_, BResult<()>> {
+        let group_id = group_id.to_owned();
+        self.run_core(move |core| async move { core.change_group_avatar(&group_id, image).await })
+    }
+
+    fn pending_members(&self, group_id: &str) -> BoxFut<'_, BResult<Vec<User>>> {
+        let group_id = group_id.to_owned();
+        self.run_core(move |core| async move { core.pending_members(&group_id).await })
+    }
+
+    fn review_pending_members(
+        &self,
+        group_id: &str,
+        user_ids: Vec<String>,
+        approve: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let group_id = group_id.to_owned();
+        self.run_core(move |core| async move {
+            core.review_pending_members(&group_id, &user_ids, approve)
+                .await
+        })
+    }
+
+    fn group_link(&self, group_id: &str) -> BoxFut<'_, BResult<Option<String>>> {
+        let group_id = group_id.to_owned();
+        self.run_core(move |core| async move { core.group_link(&group_id).await })
+    }
+
+    fn set_group_link(&self, group_id: &str, enabled: bool) -> BoxFut<'_, BResult<Option<String>>> {
+        let group_id = group_id.to_owned();
+        self.run_core(move |core| async move { core.set_group_link(&group_id, enabled).await })
+    }
+
+    fn disperse_group(&self, group_id: &str) -> BoxFut<'_, BResult<()>> {
+        let group_id = group_id.to_owned();
+        self.run_core(move |core| async move { core.disperse_group(&group_id).await })
+    }
+
+    fn group_board(&self, group_id: &str) -> BoxFut<'_, BResult<Vec<BoardItem>>> {
+        let group_id = group_id.to_owned();
+        self.run_core(move |core| async move { core.group_board(&group_id).await })
+    }
+
+    fn create_note(&self, group_id: &str, title: &str, pin: bool) -> BoxFut<'_, BResult<()>> {
+        let (group_id, title) = (group_id.to_owned(), title.to_owned());
+        self.run_core(move |core| async move { core.create_note(&group_id, &title, pin).await })
+    }
+
+    fn labels(&self) -> Vec<Label> {
+        self.core()
+            .ok()
+            .and_then(|c| c.labels().ok())
+            .unwrap_or_default()
+    }
+
+    fn set_conversation_label(
+        &self,
+        thread_id: &str,
+        label_id: Option<i64>,
+    ) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(
+            move |core| async move { core.set_conversation_label(&thread_id, label_id).await },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -683,6 +876,20 @@ mod tests {
         rt.block_on(b.clear_cache()).unwrap();
         let err = rt.block_on(b.leave_group("g")).unwrap_err();
         assert!(err.contains("Chưa đăng nhập"));
+        // Phase 6.5: đọc cục bộ rỗng, mạng → lỗi thân thiện; media chưa cache → URL gốc.
+        assert!(b.labels().is_empty());
+        assert_eq!(
+            b.media_src("data:image/png;base64,AA"),
+            "data:image/png;base64,AA"
+        );
+        assert!(
+            b.reveal_path(&dir.join("khong-co.txt").to_string_lossy())
+                .is_err()
+        );
+        let err = rt.block_on(b.user_profile("u")).unwrap_err();
+        assert!(err.contains("Chưa đăng nhập"), "{err}");
+        let err = rt.block_on(b.group_board("g")).unwrap_err();
+        assert!(err.contains("Chưa đăng nhập"), "{err}");
         drop(b);
         let _ = std::fs::remove_dir_all(&dir);
     }

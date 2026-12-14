@@ -1,4 +1,7 @@
 //! Người dùng, nhóm và lời mời kết bạn đã nhận.
+//!
+//! Tên hiển thị đọc ra = tên gợi nhớ (`aliases`, nếu có) thay cho tên Zalo; tên Zalo gốc vẫn
+//! nằm ở `users.display_name` ([`Store::user_zalo_name`]).
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use shared::Timestamp;
@@ -7,8 +10,14 @@ use shared::model::{FriendRequest, Group, User};
 use super::{Store, fold_vietnamese, from_json, ms_to_ts, to_json, ts_to_ms};
 use crate::Result;
 
-const USER_COLS: &str = "id, display_name, avatar_url, phone, is_friend";
-const GROUP_COLS: &str = "id, name, avatar_url, creator_id, admin_ids, member_ids, member_count";
+/// `SELECT` người dùng (alias `u`) kèm tên gợi nhớ (alias `a`) — dùng với [`user_from_row`].
+const USER_SELECT: &str = "SELECT u.id, COALESCE(NULLIF(a.alias, ''), u.display_name),
+            u.avatar_url, u.phone, u.is_friend
+     FROM users u LEFT JOIN aliases a ON a.user_id = u.id";
+/// `SELECT` nhóm (alias `g`) kèm cài đặt (alias `s`) — dùng với [`GroupRow::from_row`].
+const GROUP_SELECT: &str = "SELECT g.id, g.name, g.avatar_url, g.creator_id, g.admin_ids,
+            g.member_ids, g.member_count, s.settings
+     FROM chat_groups g LEFT JOIN group_settings s ON s.group_id = g.id";
 
 fn user_from_row(r: &Row<'_>) -> rusqlite::Result<User> {
     Ok(User {
@@ -29,6 +38,7 @@ struct GroupRow {
     admin_ids: String,
     member_ids: String,
     member_count: u32,
+    settings: Option<String>,
 }
 
 impl GroupRow {
@@ -41,6 +51,7 @@ impl GroupRow {
             admin_ids: r.get(4)?,
             member_ids: r.get(5)?,
             member_count: r.get(6)?,
+            settings: r.get(7)?,
         })
     }
 
@@ -53,7 +64,11 @@ impl GroupRow {
             avatar_url: self.avatar_url,
             creator_id: self.creator_id,
             member_count: self.member_count,
-            settings: None,
+            // JSON hỏng (phiên bản cũ / lỗi ghi) → coi như chưa biết.
+            settings: self
+                .settings
+                .as_deref()
+                .and_then(|j| serde_json::from_str(j).ok()),
         })
     }
 }
@@ -96,8 +111,17 @@ impl Store {
     pub fn user(&self, id: &str) -> Result<Option<User>> {
         Ok(self
             .conn
-            .prepare_cached(&format!("SELECT {USER_COLS} FROM users WHERE id = ?1"))?
+            .prepare_cached(&format!("{USER_SELECT} WHERE u.id = ?1"))?
             .query_row([id], user_from_row)
+            .optional()?)
+    }
+
+    /// Tên Zalo gốc (bỏ qua tên gợi nhớ).
+    pub fn user_zalo_name(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT display_name FROM users WHERE id = ?1")?
+            .query_row([id], |r| r.get(0))
             .optional()?)
     }
 
@@ -109,7 +133,7 @@ impl Store {
     {
         let mut stmt = self
             .conn
-            .prepare_cached(&format!("SELECT {USER_COLS} FROM users WHERE id = ?1"))?;
+            .prepare_cached(&format!("{USER_SELECT} WHERE u.id = ?1"))?;
         let mut out = Vec::new();
         for id in ids {
             if let Some(u) = stmt.query_row([id.as_ref()], user_from_row).optional()? {
@@ -122,14 +146,15 @@ impl Store {
     /// Bạn bè, sắp theo tên đã bỏ dấu (A-Z kiểu "đủ dùng" cho tiếng Việt: Đ xếp cùng D).
     pub fn friends(&self) -> Result<Vec<User>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {USER_COLS} FROM users WHERE is_friend = 1
-             ORDER BY name_fold, display_name, id"
+            "{USER_SELECT} WHERE u.is_friend = 1
+             ORDER BY COALESCE(a.alias_fold, u.name_fold), 2, u.id"
         ))?;
         let rows = stmt.query_map([], user_from_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Thêm hoặc ghi đè toàn bộ thông tin nhóm (một transaction).
+    /// Thêm hoặc ghi đè toàn bộ thông tin nhóm (một transaction). `settings = None` giữ cài đặt
+    /// đã lưu (nếu có).
     pub fn upsert_groups(&self, groups: &[Group]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         {
@@ -158,6 +183,15 @@ impl Store {
                     g.member_count,
                 ])?;
             }
+            let mut set = tx.prepare_cached(
+                "INSERT INTO group_settings (group_id, settings) VALUES (?1, ?2)
+                 ON CONFLICT(group_id) DO UPDATE SET settings = excluded.settings",
+            )?;
+            for g in groups {
+                if let Some(st) = &g.settings {
+                    set.execute(params![g.id, to_json(st)?])?;
+                }
+            }
         }
         tx.commit()?;
         Ok(())
@@ -166,9 +200,7 @@ impl Store {
     pub fn group(&self, id: &str) -> Result<Option<Group>> {
         let row = self
             .conn
-            .prepare_cached(&format!(
-                "SELECT {GROUP_COLS} FROM chat_groups WHERE id = ?1"
-            ))?
+            .prepare_cached(&format!("{GROUP_SELECT} WHERE g.id = ?1"))?
             .query_row([id], GroupRow::from_row)
             .optional()?;
         row.map(GroupRow::into_group).transpose()
@@ -177,7 +209,7 @@ impl Store {
     /// Mọi nhóm đã biết, sắp theo tên đã bỏ dấu.
     pub fn groups(&self) -> Result<Vec<Group>> {
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT {GROUP_COLS} FROM chat_groups ORDER BY name_fold, name, id"
+            "{GROUP_SELECT} ORDER BY g.name_fold, g.name, g.id"
         ))?;
         let rows = stmt
             .query_map([], GroupRow::from_row)?
@@ -276,17 +308,15 @@ impl Store {
     /// Lời mời đã nhận, mới nhất trước. Người mời chưa có hồ sơ trong cache → tên là id.
     pub fn friend_requests(&self) -> Result<Vec<FriendRequest>> {
         type Raw = (String, String, i64, Option<User>);
-        let mut stmt = self.conn.prepare_cached(&format!(
+        let mut stmt = self.conn.prepare_cached(
             "SELECT r.user_id, r.message, r.received_at_ms, u.id IS NOT NULL,
-                    {cols}
-             FROM friend_requests r LEFT JOIN users u ON u.id = r.user_id
+                    u.id, COALESCE(NULLIF(a.alias, ''), u.display_name), u.avatar_url, u.phone,
+                    u.is_friend
+             FROM friend_requests r
+             LEFT JOIN users u   ON u.id = r.user_id
+             LEFT JOIN aliases a ON a.user_id = r.user_id
              ORDER BY r.received_at_ms DESC, r.user_id",
-            cols = USER_COLS
-                .split(", ")
-                .map(|c| format!("u.{c}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))?;
+        )?;
         let rows = stmt
             .query_map([], |r| {
                 let known: bool = r.get(3)?;

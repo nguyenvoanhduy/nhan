@@ -170,6 +170,12 @@ fn link_and_card() {
 fn unsupported_kinds() {
     let loc = json!({"title": "", "description": "1 Đường Giả, Quận Mẫu",
                      "params": "{\"latitude\":10.0,\"longitude\":106.0}"});
+    // Phase 6.5: có toạ độ → Location (xem tests/phase65.rs); thiếu toạ độ → Unsupported.
+    assert!(matches!(
+        content_from_raw("chat.location.new", &loc),
+        Content::Location { .. }
+    ));
+    let loc = json!({"title": "", "description": "1 Đường Giả, Quận Mẫu", "params": "{}"});
     assert_eq!(
         content_from_raw("chat.location.new", &loc),
         Content::Unsupported {

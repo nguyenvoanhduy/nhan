@@ -5,7 +5,9 @@
 //!
 //! - Tin nhắn: [`message_from_raw`], [`content_from_raw`], [`preview_text`], [`quote_preview`].
 //! - Danh bạ / nhóm: [`user_from_profile`], [`user_from_zalo_user`], [`user_from_basic`],
-//!   [`user_from_recomm`], [`group_from_info`].
+//!   [`user_from_recomm`], [`group_from_info`], [`group_settings_from_raw`].
+//! - Phase 6.5: [`poll_detail`], [`board_item`], [`labels_from_raw`], [`gender_from_raw`],
+//!   [`dob_from_raw`].
 //! - Reaction: [`reaction_emoji`], [`emoji_to_icon`], bảng [`REACTIONS`].
 //! - Sự kiện realtime: [`changes_from_event`] → danh sách [`Change`] để lớp Sync áp vào Store
 //!   và EventBus.
@@ -18,14 +20,18 @@
 use serde_json::Value;
 use shared::Timestamp;
 use shared::model::{
-    Content, Group, Mention, Message, MessageId, QuotePreview, SendStatus, StickerInfo, ThreadId,
-    ThreadKind, User, UserId,
+    BoardItem, Content, Gender, Group, GroupSettings, Label, Mention, Message, MessageId,
+    PollDetail, PollOption, QuotePreview, SendStatus, StickerInfo, ThreadId, ThreadKind, User,
+    UserId,
 };
 use zproto::ThreadType;
 use zproto::api::MessageRef;
+use zproto::types::board::{
+    BoardEntry, Labels as RawLabels, PollDetail as RawPollDetail, TopicDetail, label_conv,
+};
 use zproto::types::event::{Event, FriendEventKind, GroupEventKind, Reaction as RawReaction};
 use zproto::types::friend::{RecommDataInfo, User as ZaloUser, UserBasic};
-use zproto::types::group::GroupInfo;
+use zproto::types::group::{GroupInfo, GroupSetting, GroupSettingsUpdate};
 use zproto::types::misc::StickerDetail;
 use zproto::types::{Mention as RawMention, Profile, Quote, RawMessage, parse_json_string};
 
@@ -208,8 +214,11 @@ fn any_text(content: &Value) -> Option<String> {
 /// | `chat.video.msg` | `Video` (`href`, `thumb`, `params.duration` ms) |
 /// | `chat.voice` | `Voice` (`href`, `params.duration` ms) |
 /// | `chat.gif` | `Gif` (`href`, `thumb`) |
-/// | `chat.recommended`, `chat.link` | `Link` (danh thiếp → `Unsupported`) |
-/// | khác / hình dạng lạ / object thu hồi | `Unsupported { kind, summary }` |
+/// | `chat.recommended`, `chat.link` | `Link`; danh thiếp (`action` "*.user") → `Contact` |
+/// | `chat.location.new` | `Location` (`params.latitude/longitude`) |
+/// | `group.poll` | `Poll` (`pollId` trong `params`, có thể lồng sâu) |
+/// | `chat.todo`, loại có "remind" | `Reminder` (khi có tiêu đề) |
+/// | khác / hình dạng lạ / thiếu dữ liệu / object thu hồi | `Unsupported { kind, summary }` |
 pub fn content_from_raw(msg_type: &str, content: &Value) -> Content {
     // Nội dung không phải text đôi khi là chuỗi JSON.
     let parsed;
@@ -237,24 +246,12 @@ pub fn content_from_raw(msg_type: &str, content: &Value) -> Content {
         "chat.voice" => voice(msg_type, c),
         "chat.gif" => gif(msg_type, c),
         "chat.recommended" | "chat.link" => link(msg_type, c),
-        "chat.location.new" => {
-            let detail = first_str(c, &["description", "title"]);
-            unsupported(msg_type, labeled(label::LOCATION, detail))
-        }
+        "chat.location.new" => location(msg_type, c),
         "chat.doodle" => unsupported(msg_type, label::DOODLE.to_owned()),
-        "group.poll" => {
-            let params = params_of(c);
-            let detail = str_field(c, "title").or_else(|| str_field(&params, "question"));
-            unsupported(msg_type, labeled(label::POLL, detail))
-        }
-        "chat.todo" => {
-            let params = params_of(c);
-            let detail = params
-                .get("item")
-                .and_then(|i| str_field(i, "content"))
-                .or_else(|| str_field(c, "title"));
-            unsupported(msg_type, labeled(label::TODO, detail))
-        }
+        "group.poll" => poll(msg_type, c),
+        "chat.todo" => reminder(msg_type, c),
+        // Đoán: nhắc hẹn có thể tới dưới một msgType chứa "remind" (zca-js không mô tả).
+        t if t.contains("remind") => reminder(msg_type, c),
         _ => unsupported(
             msg_type,
             any_text(c).unwrap_or_else(|| label::UNSUPPORTED.to_owned()),
@@ -359,7 +356,7 @@ fn link(kind: &str, c: &Value) -> Content {
     // Danh thiếp cũng là `chat.recommended`, `action` dạng "recommened.user" (Zalo viết sai).
     let action = str_field(c, "action").unwrap_or_default();
     if action.ends_with(".user") {
-        return unsupported(kind, labeled(label::CARD, title));
+        return contact(kind, c, title);
     }
     let params = params_of(c);
     match str_field(c, "href").or_else(|| str_field(&params, "href")) {
@@ -373,6 +370,146 @@ fn link(kind: &str, c: &Value) -> Content {
             kind,
             labeled(label::LINK, title.or_else(|| str_field(c, "description"))),
         ),
+    }
+}
+
+/// Danh thiếp. Hình dạng **đoán** (zca-js chỉ có phía gửi: `sendCard` gửi
+/// `msgInfo = {contactUid, qrCodeUrl, phone?}`): uid lấy từ `params.contactUid` / `userId` /
+/// `uid`, hoặc `description` nếu toàn chữ số; tên = `title`; ảnh = `thumb`; SĐT =
+/// `params.phone`. Không có uid → `Unsupported` (không mở được trang cá nhân).
+fn contact(kind: &str, c: &Value, title: Option<String>) -> Content {
+    let params = params_of(c);
+    let is_uid = |s: &String| !s.is_empty() && s.chars().all(|ch| ch.is_ascii_digit());
+    let uid = first_str(&params, &["contactUid", "contactUID", "userId", "uid"])
+        .filter(is_uid)
+        .or_else(|| str_field(c, "description").filter(is_uid));
+    let name = title.or_else(|| first_str(&params, &["displayName", "dName", "name"]));
+    match uid {
+        Some(user_id) => Content::Contact {
+            name: name.unwrap_or_else(|| user_id.clone()),
+            avatar_url: str_field(c, "thumb").or_else(|| str_field(&params, "avatar")),
+            phone: first_str(&params, &["phone", "phoneNumber"]),
+            user_id,
+        },
+        None => unsupported(kind, labeled(label::CARD, name)),
+    }
+}
+
+/// Số thực từ số / chuỗi số; `None` nếu thiếu, lạ hoặc không hữu hạn.
+fn f64_field(v: &Value, keys: &[&str]) -> Option<f64> {
+    keys.iter().find_map(|k| {
+        let f = match v.get(*k)? {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().parse::<f64>().ok(),
+            _ => None,
+        }?;
+        f.is_finite().then_some(f)
+    })
+}
+
+/// Vị trí: toạ độ ở `params.latitude/longitude` (hoặc `lat/lng`, cả ở `content`). Thiếu /
+/// ngoài phạm vi / (0, 0) → `Unsupported` như cũ.
+fn location(kind: &str, c: &Value) -> Content {
+    let params = params_of(c);
+    const LAT: &[&str] = &["latitude", "lat"];
+    const LNG: &[&str] = &["longitude", "lng", "long", "lon"];
+    let lat = f64_field(&params, LAT).or_else(|| f64_field(c, LAT));
+    let lng = f64_field(&params, LNG).or_else(|| f64_field(c, LNG));
+    let title = str_field(c, "title");
+    let address = str_field(c, "description");
+    match (lat, lng) {
+        (Some(lat), Some(lng))
+            if (-90.0..=90.0).contains(&lat)
+                && (-180.0..=180.0).contains(&lng)
+                && !(lat == 0.0 && lng == 0.0) =>
+        {
+            Content::Location {
+                lat,
+                lng,
+                title,
+                address,
+            }
+        }
+        _ => unsupported(kind, labeled(label::LOCATION, address.or(title))),
+    }
+}
+
+/// Tìm số dương ở khoá `keys` trong `v`, đi sâu vào object/mảng và chuỗi JSON lồng (tối đa
+/// `depth` tầng).
+fn deep_num(v: &Value, keys: &[&str], depth: u8) -> Option<u64> {
+    match v {
+        Value::Object(m) => keys
+            .iter()
+            .find_map(|k| num_field(v, k).filter(|n| *n > 0))
+            .or_else(|| {
+                (depth > 0)
+                    .then(|| m.values().find_map(|x| deep_num(x, keys, depth - 1)))
+                    .flatten()
+            }),
+        Value::Array(items) if depth > 0 => items.iter().find_map(|x| deep_num(x, keys, depth - 1)),
+        Value::String(s) if depth > 0 && s.trim_start().starts_with(['{', '[']) => {
+            deep_num(&parse_json_string(v.clone()), keys, depth - 1)
+        }
+        _ => None,
+    }
+}
+
+/// Như [`deep_num`] cho chuỗi khác rỗng.
+fn deep_str(v: &Value, keys: &[&str], depth: u8) -> Option<String> {
+    match v {
+        Value::Object(m) => first_str(v, keys).or_else(|| {
+            (depth > 0)
+                .then(|| m.values().find_map(|x| deep_str(x, keys, depth - 1)))
+                .flatten()
+        }),
+        Value::Array(items) if depth > 0 => items.iter().find_map(|x| deep_str(x, keys, depth - 1)),
+        Value::String(s) if depth > 0 && s.trim_start().starts_with(['{', '[']) => {
+            deep_str(&parse_json_string(v.clone()), keys, depth - 1)
+        }
+        _ => None,
+    }
+}
+
+/// Khoá chứa id bình chọn.
+const POLL_ID_KEYS: &[&str] = &["pollId", "poll_id"];
+
+/// Bình chọn: id **đoán** nằm đâu đó trong `params` (vd `{"pollId":..}` hoặc lồng trong
+/// `actions[].data` dạng chuỗi JSON); câu hỏi = `title` hoặc `question`. Không có id →
+/// `Unsupported` như cũ.
+fn poll(kind: &str, c: &Value) -> Content {
+    let params = params_of(c);
+    let question = str_field(c, "title")
+        .or_else(|| deep_str(&params, &["question", "title"], 4))
+        .or_else(|| str_field(c, "description"));
+    match deep_num(&params, POLL_ID_KEYS, 4).or_else(|| deep_num(c, POLL_ID_KEYS, 1)) {
+        Some(poll_id) => Content::Poll {
+            poll_id,
+            question: question.unwrap_or_default(),
+        },
+        None => unsupported(kind, labeled(label::POLL, question)),
+    }
+}
+
+/// Nhắc hẹn / công việc. `chat.todo`: tiêu đề ở `params.item.content` (protocol-notes 6.4),
+/// thời điểm **đoán** ở `params.item.dueDate` / `remindTime` / `startTime` (ms). Loại khác:
+/// `title` hoặc `params.title`, thời điểm `params.startTime`. Không có tiêu đề → `Unsupported`.
+fn reminder(kind: &str, c: &Value) -> Content {
+    let params = params_of(c);
+    let item = params.get("item").cloned().map(parse_json_string);
+    let item = item.as_ref().unwrap_or(&Value::Null);
+    let title = str_field(item, "content")
+        .or_else(|| str_field(c, "title"))
+        .or_else(|| first_str(&params, &["title", "content"]));
+    const TIME_KEYS: &[&str] = &["dueDate", "remindTime", "startTime", "time"];
+    let at_ms = first_num(item, TIME_KEYS)
+        .or_else(|| first_num(&params, TIME_KEYS))
+        .and_then(|n| i64::try_from(n).ok());
+    match title {
+        Some(title) => Content::Reminder {
+            title,
+            at: zalo_time(at_ms),
+        },
+        None => unsupported(kind, label::TODO.to_owned()),
     }
 }
 
@@ -622,8 +759,204 @@ pub fn group_from_info(g: &GroupInfo) -> Group {
         admin_ids: g.admin_ids.clone(),
         member_ids,
         member_count,
-        settings: None,
+        settings: g.setting.as_ref().map(group_settings_from_raw),
     }
+}
+
+/// `setting` của `getGroupInfo` → [`GroupSettings`].
+pub fn group_settings_from_raw(s: &GroupSetting) -> GroupSettings {
+    GroupSettings {
+        lock_rename: s.block_name != 0,
+        sign_admin_msg: s.sign_admin_msg != 0,
+        admin_only_pin: s.set_topic_only != 0,
+        new_members_see_history: s.enable_msg_history != 0,
+        join_approval: s.join_appr != 0,
+        lock_create_note: s.lock_create_post != 0,
+        lock_create_poll: s.lock_create_poll != 0,
+        lock_send_msg: s.lock_send_msg != 0,
+        lock_view_members: s.lock_view_member != 0,
+    }
+}
+
+/// [`GroupSettings`] → tham số `updateGroupSettings`.
+pub fn group_settings_update(s: &GroupSettings) -> GroupSettingsUpdate {
+    GroupSettingsUpdate {
+        block_name: s.lock_rename,
+        sign_admin_msg: s.sign_admin_msg,
+        set_topic_only: s.admin_only_pin,
+        enable_msg_history: s.new_members_see_history,
+        join_appr: s.join_approval,
+        lock_create_post: s.lock_create_note,
+        lock_create_poll: s.lock_create_poll,
+        lock_send_msg: s.lock_send_msg,
+        lock_view_member: s.lock_view_members,
+    }
+}
+
+// ================================================================ Phase 6.5
+
+/// `gender` của Zalo (0 nam, 1 nữ).
+pub fn gender_from_raw(g: Option<i64>) -> Gender {
+    match g {
+        Some(0) => Gender::Male,
+        Some(1) => Gender::Female,
+        _ => Gender::Unknown,
+    }
+}
+
+/// Ngày sinh `"YYYY-MM-DD"`: từ `sdob` (`"dd/mm/yyyy"`, live 2026-12-14), không có thì từ `dob`
+/// (giây hoặc ms Unix; cộng 12 giờ để nửa đêm giờ địa phương ±12h vẫn ra đúng ngày).
+/// Năm bị ẩn / dữ liệu lạ → `None`.
+pub fn dob_from_raw(sdob: Option<&str>, dob: Option<i64>) -> Option<String> {
+    if let Some(s) = sdob.map(str::trim).filter(|s| !s.is_empty()) {
+        let parts: Vec<&str> = s.split(['/', '-']).collect();
+        if let [d, m, y] = parts[..]
+            && let (Ok(d), Ok(m), Ok(y)) = (d.parse::<u8>(), m.parse::<u8>(), y.parse::<i32>())
+            && let Ok(month) = time::Month::try_from(m)
+            && let Ok(date) = time::Date::from_calendar_date(y, month, d)
+            && y > 1900
+        {
+            return Some(date_ymd(date));
+        }
+    }
+    let t = dob.filter(|t| *t != 0)?;
+    let secs = if t.abs() < 100_000_000_000 {
+        t
+    } else {
+        t / 1000
+    };
+    let at = Timestamp::from_unix_timestamp(secs.checked_add(12 * 3600)?).ok()?;
+    Some(date_ymd(at.date()))
+}
+
+fn date_ymd(d: time::Date) -> String {
+    format!("{:04}-{:02}-{:02}", d.year(), u8::from(d.month()), d.day())
+}
+
+/// Chi tiết bình chọn thô → [`PollDetail`]. `closed` gồm cả hết hạn (`expired_time` ≤ `now_ms`).
+/// `voted` của phương án: cờ của Zalo hoặc mình nằm trong `voters`.
+pub fn poll_detail(p: &RawPollDetail, group_id: &str, own_uid: &str, now_ms: i64) -> PollDetail {
+    let options: Vec<PollOption> = p
+        .options
+        .iter()
+        .map(|o| PollOption {
+            id: u64::try_from(o.option_id).unwrap_or_default(),
+            text: o.content.clone(),
+            votes: u32::try_from(o.votes.max(0)).unwrap_or(u32::MAX),
+            voted: o.voted || o.voters.iter().any(|v| v == own_uid),
+            voter_ids: o.voters.clone(),
+        })
+        .collect();
+    let expired = p.expired_time.is_some_and(|t| t > 0 && t <= now_ms);
+    let distinct_voters = {
+        let mut ids: Vec<&String> = options.iter().flat_map(|o| &o.voter_ids).collect();
+        ids.sort();
+        ids.dedup();
+        ids.len()
+    };
+    let total = p
+        .num_vote
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(u32::try_from(distinct_voters).unwrap_or(u32::MAX));
+    PollDetail {
+        id: u64::try_from(p.poll_id).unwrap_or_default(),
+        group_id: p
+            .group_id
+            .clone()
+            .filter(|g| !g.is_empty())
+            .unwrap_or_else(|| group_id.to_owned()),
+        question: p.question.clone(),
+        options,
+        creator_id: non_empty(&p.creator),
+        multi_choice: p.allow_multi_choices,
+        allow_add_option: p.allow_add_new_option,
+        anonymous: p.is_anonymous,
+        closed: p.closed || expired,
+        expires_at: zalo_time(p.expired_time),
+        total_voters: total,
+    }
+}
+
+/// `msg_type` (số, như `cliMsgType`) của tin ghim → nhãn xem trước.
+fn pinned_preview(t: &TopicDetail) -> String {
+    let title = t.param_str("title");
+    let kind = t
+        .param_str("msg_type")
+        .and_then(|k| k.parse::<i64>().ok())
+        .and_then(msg_type_from_cli);
+    match kind {
+        None | Some("webchat") => title.unwrap_or_else(|| label::MESSAGE.to_owned()),
+        Some("share.file") => labeled(label::FILE, title),
+        Some("chat.recommended") => labeled(label::LINK, title),
+        Some(k) => {
+            // Ảnh/video/thoại/GIF/sticker: nhãn loại (tiêu đề nếu có là chú thích).
+            let base = preview_text(&content_from_raw(k, &Value::Null));
+            match title {
+                Some(t) => format!("{base} {t}"),
+                None => base,
+            }
+        }
+    }
+}
+
+/// Mục bảng tin → [`BoardItem`] kèm thời điểm tạo (ms, 0 nếu không biết) để sắp xếp.
+pub fn board_item(e: &BoardEntry) -> Option<(BoardItem, i64)> {
+    match e {
+        BoardEntry::Note(t) => Some((
+            BoardItem::Note {
+                id: t.id.clone(),
+                title: t.param_str("title").unwrap_or_default(),
+                creator_id: t.creator_id.clone(),
+                created_at: zalo_time(t.create_time),
+            },
+            t.create_time.unwrap_or_default(),
+        )),
+        BoardEntry::PinnedMessage(t) => Some((
+            BoardItem::PinnedMessage {
+                message_id: t.param_str("global_msg_id").unwrap_or_else(|| t.id.clone()),
+                sender_id: t
+                    .param_str("senderUid")
+                    .or_else(|| t.creator_id.clone())
+                    .unwrap_or_default(),
+                preview: pinned_preview(t),
+            },
+            t.create_time.unwrap_or_default(),
+        )),
+        BoardEntry::Poll(p) => Some((
+            BoardItem::Poll {
+                poll_id: u64::try_from(p.poll_id).ok().filter(|id| *id > 0)?,
+                question: p.question.clone(),
+            },
+            p.created_time.unwrap_or_default(),
+        )),
+        BoardEntry::Unknown { .. } => None,
+    }
+}
+
+/// Thẻ phân loại thô → [`Label`] (id hội thoại bỏ tiền tố `g`/`u`; màu thêm `#` nếu thiếu).
+pub fn labels_from_raw(l: &RawLabels) -> Vec<Label> {
+    l.label_data
+        .iter()
+        .map(|d| {
+            let color = d.color.trim();
+            Label {
+                id: d.id,
+                text: d.text.clone(),
+                color: if color.is_empty() || color.starts_with('#') {
+                    color.to_owned()
+                } else {
+                    format!("#{color}")
+                },
+                emoji: non_empty(&d.emoji),
+                thread_ids: d
+                    .conversations
+                    .iter()
+                    .map(|c| label_conv::parse(c).0)
+                    .filter(|id| !id.is_empty())
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 // ================================================================ reaction
@@ -773,6 +1106,8 @@ pub enum Change {
         act: String,
         is_self: bool,
     },
+    /// Bình chọn `poll_id` của nhóm có thay đổi (sự kiện bảng tin / ghim chủ đề bình chọn).
+    PollUpdated { group_id: ThreadId, poll_id: u64 },
     /// Mình đã rời nhóm / bị mời ra khỏi nhóm (`leave`, `remove_member`, `block_member` có
     /// mình trong `updateMembers`) — Sync xoá hội thoại nhóm khỏi máy.
     GroupLeft { group_id: ThreadId },
@@ -862,12 +1197,19 @@ pub fn changes_from_event(event: &Event, own_uid: &str) -> Vec<Change> {
                     group_id: g.thread_id.clone(),
                 }]
             } else {
-                vec![Change::GroupUpdated {
+                let mut out = vec![Change::GroupUpdated {
                     group_id: g.thread_id.clone(),
                     kind: g.kind,
                     act: g.act.clone(),
                     is_self: g.is_self,
-                }]
+                }];
+                if let Some(poll_id) = poll_id_in_group_event(&g.data) {
+                    out.push(Change::PollUpdated {
+                        group_id: g.thread_id.clone(),
+                        poll_id,
+                    });
+                }
+                out
             }
         }
         Event::Friend(f)
@@ -891,6 +1233,16 @@ pub fn changes_from_event(event: &Event, own_uid: &str) -> Vec<Change> {
         }],
         _ => Vec::new(),
     }
+}
+
+/// Id bình chọn trong sự kiện nhóm: `groupTopic` / `topic` (object hoặc chuỗi JSON) có
+/// `params.pollId` (`GroupTopicPollParams` của zca-js, `type` 3).
+fn poll_id_in_group_event(data: &Value) -> Option<u64> {
+    ["groupTopic", "topic"].iter().find_map(|k| {
+        let topic = parse_json_string(data.get(*k)?.clone());
+        let params = topic.get("params").cloned().map(parse_json_string)?;
+        deep_num(&params, POLL_ID_KEYS, 1)
+    })
 }
 
 /// Tin thô (có thể là thu hồi, gặp trong `OldMessages`) → thay đổi.

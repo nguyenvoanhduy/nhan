@@ -356,11 +356,11 @@ fn settings_roundtrip_survives_wipe_and_reopen() {
     assert_eq!(core.settings().unwrap(), Settings::default());
 }
 
-// ------------------------------------------------------------------ migration v1 → v2
+// ------------------------------------------------------------------ migration v1 → v2 → v3
 
 #[test]
 fn upgrades_v1_database_to_v2_keeping_data() {
-    assert_eq!(SCHEMA_VERSION, 2);
+    assert_eq!(SCHEMA_VERSION, 3);
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("nhan.db");
     {
@@ -373,13 +373,15 @@ fn upgrades_v1_database_to_v2_keeping_data() {
         let c = rusqlite::Connection::open(&db).unwrap();
         c.execute_batch(
             "DROP INDEX friend_requests_time; DROP TABLE friend_requests;
+             DROP TABLE aliases; DROP TABLE group_settings;
              PRAGMA user_version = 1;",
         )
         .unwrap();
     }
     let s = Store::open(&db).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 2);
+    assert_eq!(s.schema_version().unwrap(), 3);
     assert!(s.user("a").unwrap().unwrap().is_friend);
+    s.set_alias("a", Some("An thân")).unwrap();
     assert_eq!(s.kv_get("k").unwrap().as_deref(), Some("v"));
     s.upsert_friend_request("b", "hi", ts(1)).unwrap();
     assert_eq!(s.friend_requests().unwrap().len(), 1);
@@ -391,8 +393,10 @@ fn upgrades_v1_database_to_v2_keeping_data() {
         c.execute_batch("PRAGMA user_version = 1;").unwrap();
     }
     let s = Store::open(&db).unwrap();
-    assert_eq!(s.schema_version().unwrap(), 2);
+    assert_eq!(s.schema_version().unwrap(), 3);
     assert_eq!(s.friend_requests().unwrap().len(), 1);
+    // v3 (tên gợi nhớ, cài đặt nhóm) cũng chạy lại được, giữ dữ liệu.
+    assert_eq!(s.user("a").unwrap().unwrap().display_name, "An thân");
 }
 
 // ------------------------------------------------------------------ cache

@@ -88,6 +88,20 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX IF NOT EXISTS friend_requests_time ON friend_requests (received_at_ms DESC);
     "#,
+    // v3 — Phase 6.5: tên gợi nhớ (`getAliasList`, thay tên hiển thị khắp app) và cài đặt quyền
+    // của nhóm (`setting` trong `getGroupInfo`). Bảng riêng (không ALTER) để chạy lại vô hại và
+    // để `upsert_users` / `replace_friends` không ghi đè tên gợi nhớ.
+    r#"
+    CREATE TABLE IF NOT EXISTS aliases (
+        user_id     TEXT PRIMARY KEY NOT NULL,
+        alias       TEXT NOT NULL,
+        alias_fold  TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS group_settings (
+        group_id  TEXT PRIMARY KEY NOT NULL,
+        settings  TEXT NOT NULL                   -- JSON GroupSettings
+    ) STRICT;
+    "#,
 ];
 
 /// Phiên bản schema mà mã nguồn này tạo ra.
