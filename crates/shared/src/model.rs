@@ -104,6 +104,63 @@ pub enum Content {
     },
 }
 
+/// Lời mời kết bạn nhận được (từ realtime `fr/req_v2` hoặc API).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FriendRequest {
+    pub user: User,
+    /// Lời nhắn kèm lời mời.
+    pub message: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub received_at: Timestamp,
+}
+
+/// Kết quả tìm người theo số điện thoại.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FoundUser {
+    pub user: User,
+    /// Đã là bạn bè.
+    pub is_friend: bool,
+    /// Mình đã gửi lời mời và đang chờ.
+    pub request_sent: bool,
+}
+
+/// Giao diện sáng / tối / theo hệ thống.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+/// Cài đặt của ứng dụng (lưu cục bộ).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: Theme,
+    /// Hiện thông báo hệ thống khi có tin mới.
+    pub notifications: bool,
+    /// Hiện nội dung tin trong thông báo (tắt = chỉ báo "Bạn có tin nhắn mới").
+    pub notification_preview: bool,
+    /// Phát âm thanh khi có tin mới.
+    pub sound: bool,
+    /// Nhấn Enter để gửi (tắt = Ctrl+Enter để gửi, Enter xuống dòng).
+    pub enter_to_send: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            notifications: true,
+            notification_preview: true,
+            sound: false,
+            enter_to_send: true,
+        }
+    }
+}
+
 /// Sticker để chọn / gửi (`getStickersDetail` của Zalo).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StickerInfo {

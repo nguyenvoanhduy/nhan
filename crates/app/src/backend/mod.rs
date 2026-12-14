@@ -15,7 +15,8 @@ use futures_channel::mpsc::UnboundedReceiver;
 use shared::Timestamp;
 pub use shared::event::{AppEvent, ConnectionState};
 use shared::model::{
-    Conversation, Group, Mention, Message, MessageId, OutgoingFile, StickerInfo, ThreadKind, User,
+    Conversation, FoundUser, FriendRequest, Group, Mention, Message, MessageId, OutgoingFile,
+    Settings, StickerInfo, ThreadKind, User,
 };
 
 pub mod mock;
@@ -63,6 +64,7 @@ impl From<&Message> for Cursor {
     }
 }
 
+#[allow(dead_code)] // TẠM (Phase 6): bỏ khi UI dùng hết
 pub trait Backend {
     /// Kênh sự kiện mới cho một người nghe.
     fn events(&self) -> UnboundedReceiver<AppEvent>;
@@ -157,6 +159,80 @@ pub trait Backend {
         let _ = failed;
         Box::pin(async { Err("chưa hỗ trợ".into()) })
     }
+    // ---------------------------------------------------------------- Phase 6: danh bạ, nhóm, cài đặt
+
+    /// Tìm người theo số điện thoại (`None` = không có / ẩn khỏi tìm kiếm).
+    fn find_user(&self, phone: &str) -> BoxFut<'_, BResult<Option<FoundUser>>> {
+        let _ = phone;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Gửi lời mời kết bạn kèm lời nhắn.
+    fn send_friend_request(&self, user_id: &str, message: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = (user_id, message);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Đồng ý lời mời kết bạn của `user_id`.
+    fn accept_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = user_id;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Lời mời kết bạn đã nhận (chưa xử lý), mới nhất trước.
+    fn friend_requests(&self) -> Vec<FriendRequest> {
+        Vec::new()
+    }
+    /// Một nhóm theo id.
+    fn group(&self, group_id: &str) -> Option<Group> {
+        let _ = group_id;
+        None
+    }
+    /// Tạo nhóm với các thành viên (bạn bè); trả id nhóm mới.
+    fn create_group(
+        &self,
+        name: Option<String>,
+        member_ids: Vec<String>,
+    ) -> BoxFut<'_, BResult<String>> {
+        let _ = (name, member_ids);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    fn add_group_members(&self, group_id: &str, user_ids: Vec<String>) -> BoxFut<'_, BResult<()>> {
+        let _ = (group_id, user_ids);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    fn remove_group_member(&self, group_id: &str, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = (group_id, user_id);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    fn rename_group(&self, group_id: &str, name: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = (group_id, name);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Rời nhóm (hội thoại nhóm biến khỏi danh sách).
+    fn leave_group(&self, group_id: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = group_id;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Tìm tin trong một hội thoại (không dấu).
+    fn search_in(&self, thread_id: &str, query: &str, limit: usize) -> BResult<Vec<Message>> {
+        let _ = (thread_id, query, limit);
+        Ok(Vec::new())
+    }
+    /// Cài đặt hiện tại (mặc định nếu chưa lưu).
+    fn settings(&self) -> Settings {
+        Settings::default()
+    }
+    fn save_settings(&self, settings: Settings) -> BResult<()> {
+        let _ = settings;
+        Err("chưa hỗ trợ".into())
+    }
+    /// Dung lượng dữ liệu cục bộ (CSDL + cache media), byte.
+    fn cache_size(&self) -> u64 {
+        0
+    }
+    /// Xoá cache media (không xoá tin nhắn).
+    fn clear_cache(&self) -> BoxFut<'_, BResult<()>> {
+        Box::pin(async { Ok(()) })
+    }
+
     // ---------------------------------------------------------------- media (Phase 5)
 
     /// Gửi ảnh/tệp (mỗi tệp một tin; ảnh gửi kiểu ảnh, còn lại kiểu tệp). Hiện ngay bản
