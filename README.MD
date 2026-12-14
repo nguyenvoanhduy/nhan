@@ -5,7 +5,9 @@
 <p align="center"><b>Client desktop mã nguồn mở cho Zalo, viết 100% bằng Rust.</b><br>
 Nhẹ · Nhanh · Windows · macOS · Linux · Giấy phép MIT</p>
 
-> ⚠️ **Trạng thái:** đang phát triển (Phase 0/8). Chưa dùng được cho tài khoản thật. Xem [PLAN.md](PLAN.md).
+> **Trạng thái:** bản **beta v0.1.0** — đã dùng được hằng ngày (đăng nhập, nhắn tin 1-1 và nhóm, ảnh/tệp/sticker,
+> danh bạ, nhóm, cài đặt). Vẫn có thể còn lỗi; hãy đọc kỹ phần [Cảnh báo](#cảnh-báo--miễn-trừ-trách-nhiệm) trước khi dùng.
+> Lộ trình: [PLAN.md](PLAN.md). *English summary: [In English](#in-english).*
 
 ## Nhắn là gì?
 
@@ -13,23 +15,149 @@ Nhắn là ứng dụng desktop để dùng **tài khoản Zalo cá nhân của 
 viết bằng Rust + [Dioxus](https://dioxuslabs.com). Dữ liệu được lưu cục bộ trên máy, phiên đăng nhập nằm trong
 kho bảo mật của hệ điều hành; app không gửi dữ liệu đi đâu ngoài máy chủ Zalo.
 
-## Cấu trúc
+<p align="center">
+  <img src="docs/images/chat-light.png" alt="Khung chat nhóm, giao diện sáng" width="49%">
+  <img src="docs/images/chat-dark.png" alt="Khung chat 1-1, giao diện tối" width="49%">
+</p>
+<p align="center">
+  <img src="docs/images/contacts.png" alt="Danh bạ — lời mời kết bạn" width="49%">
+  <img src="docs/images/settings-dark.png" alt="Cài đặt, chế độ tối" width="49%">
+</p>
+<p align="center"><sub>Ảnh chụp bản web dùng dữ liệu giả (MockBackend) — mọi tên và tin nhắn đều là giả.</sub></p>
 
-| Crate | Vai trò |
-|---|---|
-| `crates/zproto` | Giao thức Zalo (đăng nhập QR, mã hoá, HTTP API, WebSocket), port từ zca-js |
-| `crates/core` | Phiên đăng nhập (keyring), cache SQLite + tìm kiếm, đồng bộ, sự kiện |
-| `crates/shared` | Mô hình dữ liệu dùng chung |
-| `crates/app` | Giao diện Dioxus (desktop; bản web chỉ để phát triển UI với dữ liệu giả) |
+## Tính năng
 
-## Phát triển
+**Đăng nhập & phiên**
+- Đăng nhập bằng **mã QR** (quét bằng app Zalo trên điện thoại).
+- Phiên được lưu bền vững: file mã hoá AES-256-GCM, khoá nằm trong **kho khoá của hệ điều hành**
+  (Windows Credential Manager / macOS Keychain / Secret Service trên Linux). Mở lại app không phải quét QR lại.
+
+**Nhắn tin**
+- Chat **1-1 và nhóm** theo thời gian thực; tự kết nối lại khi mất mạng.
+- Trả lời/trích dẫn, **cảm xúc** (reaction), **thu hồi**, **xoá ở phía tôi**, **chuyển tiếp**, **@nhắc tên** (kể cả @Tất cả).
+- Ghim và tắt thông báo hội thoại; trạng thái **đang soạn tin** và **đã xem**.
+- **Lịch sử offline** trong SQLite + **tìm kiếm toàn văn không dấu** ("tieng viet" tìm ra "tiếng Việt");
+  tìm trong một hội thoại.
+
+**Ảnh, tệp, sticker**
+- Gửi ảnh/tệp bằng nút chọn, **kéo-thả** (thả vào khung tin = gửi ngay; thả vào ô soạn = đính kèm để xem trước)
+  hoặc **dán** ảnh từ clipboard.
+- Sticker picker; xem ảnh phóng to (lightbox); panel thông tin với lưới ảnh/video, tệp, link đã chia sẻ.
+
+**Danh bạ & nhóm**
+- Danh bạ bạn bè **A–Z**, **lời mời kết bạn** (đồng ý/bỏ qua), **tìm người theo số điện thoại** và gửi lời mời.
+- **Tạo nhóm**, thêm/xoá thành viên, đổi tên, rời nhóm.
+
+**Ứng dụng desktop**
+- **Cài đặt**: giao diện Sáng/Tối/Theo hệ thống (**chế độ tối**), thông báo, Enter hoặc Ctrl+Enter để gửi,
+  dung lượng/xoá bộ nhớ đệm, đăng xuất.
+- **Thông báo hệ thống** khi có tin mới (tuỳ chọn ẩn nội dung).
+- **Khay hệ thống** (đóng cửa sổ = ẩn xuống khay) + **số tin chưa đọc** trên tiêu đề cửa sổ.
+
+### Giới hạn đã biết
+
+- **Lịch sử chat 1-1**: Zalo không còn API HTTP lấy lịch sử 1-1, nên Nhắn chỉ có các tin nhận/gửi **kể từ lần đăng
+  nhập đầu tiên** (và một đoạn ngắn đồng bộ lúc mở app). Lịch sử nhóm tải thêm được từ máy chủ.
+- Chưa hỗ trợ gọi thoại/video, bình chọn, nhắc hẹn, album nhiều ảnh, chú thích ảnh.
+- Bộ cài **chưa được ký số** (xem hướng dẫn cài đặt bên dưới). Bản macOS hiện chỉ cho **Apple Silicon (arm64)**.
+
+## Cài đặt
+
+Tải bộ cài từ trang [**Releases**](../../releases/latest) của repo:
+
+| Hệ điều hành | Tệp | Ghi chú |
+|---|---|---|
+| Windows 10/11 | `.exe` (bộ cài NSIS) hoặc `.msi` | Cần WebView2 (có sẵn trên Windows 11) |
+| macOS (Apple Silicon) | `.dmg` | Kéo Nhắn vào thư mục Applications |
+| Linux | `.AppImage` hoặc `.deb` | Cần WebKitGTK 4.1 và một dịch vụ Secret Service (GNOME Keyring, KWallet...) |
+
+**Windows — cảnh báo SmartScreen.** Bộ cài chưa ký số nên Windows có thể hiện "Windows protected your PC".
+Bấm **More info → Run anyway** (*Thông tin thêm → Vẫn chạy*).
+
+**macOS — "không thể mở vì không xác định được nhà phát triển".** Ứng dụng chưa được ký/notarize. Mở bằng cách
+**chuột phải (Control-click) vào Nhắn → Open → Open**, hoặc chạy trong Terminal:
 
 ```bash
-rustup target add wasm32-unknown-unknown
-cargo binstall dioxus-cli          # hoặc: cargo install dioxus-cli
-cargo check --workspace
-cd crates/app && dx serve --platform web       # dev giao diện với dữ liệu giả
+xattr -dr com.apple.quarantine /Applications/Nhắn.app
 ```
+
+**Linux**
+
+```bash
+# AppImage
+chmod +x ./<tên-tệp>.AppImage
+./<tên-tệp>.AppImage
+
+# Debian/Ubuntu
+sudo apt install ./<tên-tệp>.deb
+```
+
+### Kiểm tra tính toàn vẹn (SHA256SUMS)
+
+Mỗi bản phát hành kèm tệp `SHA256SUMS`. Tải nó về cùng thư mục với bộ cài rồi kiểm tra:
+
+```bash
+# Linux
+sha256sum -c SHA256SUMS --ignore-missing
+# macOS
+shasum -a 256 -c SHA256SUMS --ignore-missing
+```
+
+```powershell
+# Windows (PowerShell): so giá trị in ra với dòng tương ứng trong SHA256SUMS
+Get-FileHash .\<tên-bộ-cài>.exe -Algorithm SHA256
+```
+
+## Dữ liệu được lưu ở đâu?
+
+| | Windows | macOS | Linux |
+|---|---|---|---|
+| CSDL tin nhắn, cache, file phiên (đã mã hoá) | `%LOCALAPPDATA%\nhan\Nhan\data` | `~/Library/Application Support/io.github.nhan.Nhan` | `~/.local/share/nhan` |
+| Khoá giải mã phiên | Credential Manager | Keychain | Secret Service |
+
+- Cookie, imei, secret key **không bao giờ** được ghi ra dạng rõ hay ra log; file phiên chỉ đọc được khi có khoá trong
+  kho khoá của hệ điều hành.
+- Nhật ký chẩn đoán (Windows): `%LOCALAPPDATA%\Nhan\logs\app.log` — chỉ ghi sự kiện vòng đời/kết nối,
+  **không có nội dung tin nhắn, cookie hay khoá**.
+- **Đăng xuất** trong Cài đặt xoá phiên (file + khoá trong keyring) và có tuỳ chọn xoá luôn dữ liệu cục bộ.
+
+## Tự build từ mã nguồn
+
+Yêu cầu:
+- [Rust](https://rustup.rs) stable. Windows: toolchain `stable-x86_64-pc-windows-msvc` + Visual Studio Build Tools
+  (workload *Desktop development with C++*).
+- Linux: `sudo apt install build-essential pkg-config libssl-dev libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev`
+- [dioxus-cli](https://dioxuslabs.com) 0.7.12 (Tailwind CSS được `dx` tự sinh khi build).
+
+```bash
+rustup target add wasm32-unknown-unknown       # chỉ cần cho bản web (dữ liệu giả)
+cargo install cargo-binstall                   # nếu chưa có
+cargo binstall dioxus-cli@0.7.12
+
+cd crates/app
+dx serve --platform desktop                    # app thật (đăng nhập Zalo)
+dx serve --platform web                        # chỉ giao diện, dữ liệu giả (MockBackend), mở trên trình duyệt
+dx bundle --platform desktop --release         # tự đóng gói bộ cài cho hệ điều hành đang dùng
+```
+
+Muốn đóng góp? Xem [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Cấu trúc dự án
+
+| Thư mục | Vai trò |
+|---|---|
+| `crates/zproto` | Giao thức Zalo (đăng nhập QR, mã hoá, HTTP API, WebSocket), port từ zca-js |
+| `crates/core` | `nhan-core`: phiên đăng nhập (keyring), cache SQLite + tìm kiếm FTS5, đồng bộ, sự kiện, giới hạn tốc độ gửi |
+| `crates/shared` | Mô hình dữ liệu dùng chung |
+| `crates/app` | Giao diện Dioxus (desktop; bản web chỉ để phát triển UI với dữ liệu giả) |
+| `e2e/` | Playwright chụp ảnh giao diện bản web + dữ liệu giả |
+| `tools/vectors/` | Sinh test vector mã hoá từ zca-js để đối chiếu |
+| `tools/brand/`, `assets/brand/` | Logo và icon Nhắn |
+| `docs/` | Ghi chú giao thức, ảnh chụp màn hình |
+
+## Bảo mật
+
+Phát hiện lỗ hổng? **Đừng mở issue công khai** — xem [SECURITY.md](SECURITY.md).
 
 ## Cảnh báo & miễn trừ trách nhiệm
 
@@ -46,3 +174,36 @@ cd crates/app && dx serve --platform web       # dev giao diện với dữ li�
 ## Giấy phép
 
 [MIT](LICENSE) © 2026 Nhắn contributors
+
+---
+
+## In English
+
+**Nhắn** ("text me" in Vietnamese) is an open-source (MIT) desktop client for **personal Zalo accounts**, written
+100% in Rust with [Dioxus](https://dioxuslabs.com). It runs on Windows, macOS (Apple Silicon) and Linux.
+Status: **beta, v0.1.0** — usable day to day, but expect rough edges.
+
+**Features:** QR login; session persisted encrypted with its key in the OS keyring; realtime 1-1 and group chat;
+reply/quote, reactions, recall, delete for me, forward, @mentions; pin/mute; typing and seen indicators; offline
+history with diacritic-insensitive full-text search; images/files (file picker, drag-and-drop — drop on the chat
+area to send immediately, drop on the composer to attach — and paste); stickers; image lightbox; contacts A–Z,
+friend requests, find by phone number; create/manage groups; in-chat search; settings with dark mode; desktop
+notifications; tray icon with unread count. **Known limitation:** Zalo no longer exposes 1-1 chat history over
+HTTP, so 1-1 history starts from your first login in Nhắn.
+
+**Install:** download from [Releases](../../releases/latest) and verify with `SHA256SUMS`. The installers are
+**not code-signed**: on Windows choose *More info → Run anyway* in SmartScreen; on macOS right-click → *Open*, or
+run `xattr -dr com.apple.quarantine /Applications/Nhắn.app`; on Linux `chmod +x` the AppImage or install the `.deb`
+(needs WebKitGTK 4.1 and a Secret Service provider such as GNOME Keyring).
+
+**Build from source:** Rust stable + `cargo binstall dioxus-cli@0.7.12`, then `cd crates/app && dx serve --platform desktop`
+(or `dx serve --platform web` for the UI with fake data). See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+**Disclaimer:** Nhắn is an independent community project, **not affiliated with, sponsored or endorsed by VNG / Zalo**.
+"Zalo" is a registered trademark of VNG Corporation and is mentioned only to describe compatibility. Using an
+unofficial client **may get your account restricted or banned** — use at your own risk, preferably with a secondary
+account. The project does **not accept** spam, mass-messaging, account-farming automation, or features that bypass
+other people's privacy/block settings.
+
+Protocol ported from [zca-js](https://github.com/RFS-ADRENO/zca-js) (MIT). Security issues: see [SECURITY.md](SECURITY.md).
+License: [MIT](LICENSE).

@@ -1,0 +1,133 @@
+name: Release
+
+# Đẩy tag dạng v0.1.0 → build bộ cài 3 hệ điều hành → tạo GitHub Release (bản nháp) kèm SHA256SUMS.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  DIOXUS_CLI_VERSION: "0.7.12"
+
+jobs:
+  version:
+    name: Check tag matches Cargo version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare tag with workspace version
+        shell: bash
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          cargo_ver="$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml)"
+          echo "tag=$tag cargo=$cargo_ver"
+          if [ "${tag%%-*}" != "$cargo_ver" ]; then
+            echo "::error::Tag v$tag không khớp version $cargo_ver trong Cargo.toml"
+            exit 1
+          fi
+
+  bundle:
+    name: Bundle (${{ matrix.name }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows
+            os: windows-latest
+            package_types: --package-types nsis --package-types msi
+            patterns: |
+              dist/*.exe
+              dist/*.msi
+          # macos-latest là Apple Silicon (arm64): DMG chỉ chạy trên Mac M-series.
+          # Bản Intel/universal chưa làm (cần thêm runner x86_64 hoặc lipo).
+          - name: macos
+            os: macos-latest
+            package_types: --package-types dmg
+            patterns: |
+              dist/*.dmg
+          # Build trên ubuntu-latest nên AppImage/deb cần glibc của bản Ubuntu đó trở lên.
+          - name: linux
+            os: ubuntu-latest
+            package_types: --package-types appimage --package-types deb
+            patterns: |
+              dist/*.AppImage
+              dist/*.deb
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev file patchelf \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev \
+            libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
+
+      # Action cargo-binstall không có tag major; @main là cách dùng tài liệu khuyên.
+      - uses: cargo-bins/cargo-binstall@main
+
+      - name: Install dioxus-cli
+        shell: bash
+        run: cargo binstall "dioxus-cli@${DIOXUS_CLI_VERSION}" -y --force
+
+      # TODO(ký số): chưa cấu hình ký mã. Khi có chứng chỉ:
+      #  - Windows: Authenticode (signtool) cho .exe/.msi
+      #  - macOS: codesign (Developer ID) + notarize (xcrun notarytool) cho .app/.dmg
+      #  Bí mật đặt trong GitHub Secrets; hiện workflow chỉ dùng GITHUB_TOKEN.
+      - name: Bundle
+        shell: bash
+        working-directory: crates/app
+        env:
+          # linuxdeploy (AppImage) là AppImage: chạy không cần FUSE trên runner.
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          dx bundle --platform desktop --release ${{ matrix.package_types }} \
+            --out-dir "${GITHUB_WORKSPACE}/dist"
+          ls -la "${GITHUB_WORKSPACE}/dist"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundle-${{ matrix.name }}
+          path: ${{ matrix.patterns }}
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Create draft GitHub Release
+    needs: bundle
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bundle-*
+          path: release
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: release
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release/*

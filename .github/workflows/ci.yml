@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+
+jobs:
+  check:
+    name: Lint & test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Thư viện hệ thống cho Dioxus desktop (WebKitGTK, GTK, tray, xdo) + keyring (D-Bus Secret Service).
+      # gnome-keyring chỉ dùng để chạy test `SessionStore` với keyring thật.
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libxdo-dev \
+            libayatana-appindicator3-dev librsvg2-dev \
+            libdbus-1-dev gnome-keyring dbus-x11
+
+      # `crates/app/assets/tailwind.css` do dx sinh ra và bị .gitignore, nhưng `asset!()` cần file tồn tại
+      # lúc biên dịch. Với cargo thuần (không qua dx) tạo file rỗng để clippy/test biên dịch được.
+      - name: Placeholder for generated Tailwind CSS
+        shell: bash
+        run: |
+          test -f crates/app/assets/tailwind.css || touch crates/app/assets/tailwind.css
+
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (workspace)
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Clippy (app, desktop feature)
+        run: cargo clippy -p app --no-default-features --features desktop --all-targets --locked -- -D warnings
+
+      - name: Clippy (app, wasm32 web)
+        if: runner.os == 'Linux'
+        run: cargo clippy -p app --target wasm32-unknown-unknown --locked -- -D warnings
+
+      # Test live với Zalo đều #[ignore] nên chạy thẳng được. Test SessionStore dùng keyring thật:
+      # trên Linux cần một phiên D-Bus + gnome-keyring đã mở khoá (mật khẩu giả, chỉ dùng trong CI).
+      - name: Test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dbus-run-session -- bash -c '
+            echo -n "ci-only" | gnome-keyring-daemon --unlock --components=secrets --daemonize > /dev/null
+            cargo test --workspace --locked
+          '
+
+      - name: Test
+        if: runner.os != 'Linux'
+        run: cargo test --workspace --locked

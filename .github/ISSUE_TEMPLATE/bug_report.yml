@@ -1,0 +1,79 @@
+name: Báo lỗi / Bug report
+description: Nhắn chạy sai, treo, crash hoặc hiển thị không đúng.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Cảm ơn bạn đã báo lỗi! **Lỗ hổng bảo mật xin đừng báo ở đây** — xem SECURITY.md (Security › Report a vulnerability).
+
+        ⚠️ Issue là **công khai**. Đừng dán cookie, token, mã QR, file phiên, số điện thoại, tên/ID tài khoản
+        hay nội dung tin nhắn thật — của bạn hay của người khác. Ảnh chụp màn hình cần che các thông tin đó.
+  - type: input
+    id: version
+    attributes:
+      label: Phiên bản Nhắn
+      description: Cài đặt › Giới thiệu, hoặc tên tệp bộ cài. Nếu tự build, ghi commit.
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Hệ điều hành
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Linux — AppImage
+        - Linux — .deb
+        - Khác (ghi ở phần mô tả)
+    validations:
+      required: true
+  - type: input
+    id: os-detail
+    attributes:
+      label: Chi tiết hệ điều hành
+      description: Phiên bản cụ thể; với Linux ghi distro + môi trường desktop.
+      placeholder: "Windows 11 24H2 / macOS 15.2 / Ubuntu 24.04 GNOME"
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: Lỗi gì xảy ra?
+      description: Mô tả ngắn gọn, kèm ảnh chụp (đã che thông tin cá nhân) nếu có.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Các bước tái hiện
+      placeholder: |
+        1. Mở hội thoại nhóm ...
+        2. Kéo-thả một ảnh vào ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Kết quả mong đợi
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Nhật ký (log)
+      description: |
+        Windows: `%LOCALAPPDATA%\Nhan\logs\app.log` — chỉ dán **các dòng liên quan** quanh thời điểm lỗi.
+        Log không chứa nội dung tin nhắn hay khoá, nhưng **hãy đọc lại và xoá mọi thông tin cá nhân** trước khi gửi.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Xác nhận
+      options:
+        - label: Tôi đã tìm trong các issue hiện có và chưa thấy lỗi này.
+          required: true
+        - label: Tôi đã xoá/che cookie, token, số điện thoại, tên tài khoản và nội dung tin nhắn thật khỏi báo cáo.
+          required: true

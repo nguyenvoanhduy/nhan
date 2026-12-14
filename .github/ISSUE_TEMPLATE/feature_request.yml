@@ -1,0 +1,41 @@
+name: Đề xuất tính năng / Feature request
+description: Gợi ý tính năng hoặc cải tiến cho Nhắn.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nhắn là client cho **một người dùng với tài khoản của chính mình**. Dự án không nhận tính năng spam, gửi tin
+        hàng loạt, tự động hoá nuôi/điều khiển nhiều tài khoản, cào dữ liệu, hay vượt thiết lập chặn/riêng tư của người khác.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Vấn đề / nhu cầu
+      description: Bạn đang gặp khó khăn gì? Tình huống sử dụng cụ thể là gì?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Giải pháp đề xuất
+      description: Bạn muốn Nhắn hoạt động thế nào? Có thể mô tả giao diện, phím tắt...
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Cách khác đã cân nhắc
+  - type: textarea
+    id: context
+    attributes:
+      label: Thông tin thêm
+      description: Ảnh minh hoạ (không chứa dữ liệu cá nhân thật), liên kết tới API tương ứng trong zca-js nếu có.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Xác nhận
+      options:
+        - label: Đề xuất này **không** phục vụ spam, gửi tin hàng loạt, tự động hoá tài khoản hay vượt thiết lập riêng tư/chặn của người khác.
+          required: true
+        - label: Tôi đã tìm trong các issue hiện có và chưa thấy đề xuất tương tự.
+          required: true
