@@ -619,7 +619,11 @@ struct MentionOut<'a> {
 }
 
 /// `handleMentions`: chỉ nhóm; lọc mention hỏng; tổng `len` không vượt độ dài tin.
-fn mention_info(msg: &str, mentions: &[Mention], kind: ThreadType) -> Result<Option<String>> {
+pub(super) fn mention_info(
+    msg: &str,
+    mentions: &[Mention],
+    kind: ThreadType,
+) -> Result<Option<String>> {
     if kind != ThreadType::Group {
         return Ok(None);
     }

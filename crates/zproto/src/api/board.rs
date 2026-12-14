@@ -1,5 +1,5 @@
 //! Bình chọn, bảng tin nhóm, ghi chú, thẻ phân loại hội thoại: getPollDetail, votePoll,
-//! createPoll, lockPoll, getListBoard, createNote, getLabels, updateLabels
+//! createPoll, lockPoll, addPollOptions, getListBoard, createNote, getLabels, updateLabels
 //! (`docs/protocol-notes.md` mục 6.7).
 
 use serde::Serialize;
@@ -25,6 +25,42 @@ struct VoteParams<'a> {
     /// Rỗng = rút phiếu.
     option_ids: &'a [i64],
     imei: &'a str,
+}
+
+/// Một phương án mới của `addPollOptions` (`{voted, content}`).
+#[derive(Debug, Serialize)]
+struct NewPollOption<'a> {
+    voted: bool,
+    content: &'a str,
+}
+
+/// `addPollOptions` — **không** có `imei` (như zca-js).
+#[derive(Debug, Serialize)]
+struct AddPollOptionsParams<'a> {
+    poll_id: i64,
+    /// Chuỗi JSON `[{voted, content}]`.
+    new_options: String,
+    /// Phương án mình đang chọn (giữ nguyên phiếu).
+    voted_option_ids: &'a [i64],
+}
+
+fn add_poll_options_params<'a>(
+    poll_id: i64,
+    options: &[String],
+    voted_option_ids: &'a [i64],
+) -> Result<AddPollOptionsParams<'a>> {
+    let list: Vec<NewPollOption> = options
+        .iter()
+        .map(|c| NewPollOption {
+            voted: false,
+            content: c,
+        })
+        .collect();
+    Ok(AddPollOptionsParams {
+        poll_id,
+        new_options: serde_json::to_string(&list).map_err(|e| Error::Decode(e.to_string()))?,
+        voted_option_ids,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -197,6 +233,24 @@ impl Zalo {
         Ok(())
     }
 
+    /// `addPollOptions` (GET `group[0]/api/poll/option/add`): thêm phương án (chưa ai chọn) vào
+    /// bình chọn. `voted_option_ids` = các phương án mình đang chọn (zca-js gửi kèm để giữ
+    /// phiếu). Trả danh sách phương án mới.
+    pub async fn add_poll_options(
+        &self,
+        poll_id: i64,
+        options: &[String],
+        voted_option_ids: &[i64],
+    ) -> Result<VotePollResponse> {
+        if poll_id <= 0 || options.is_empty() {
+            return Err(missing("poll id / phương án"));
+        }
+        let base = endpoint(self, "group", "/api/poll/option/add")?;
+        let params = add_poll_options_params(poll_id, options, voted_option_ids)?;
+        let data = get_enc(self, &base, &params).await?;
+        decode("addPollOptions", data)
+    }
+
     /// `getListBoard` (GET `group_board[0]/api/board/list`): tin ghim, ghi chú, bình chọn của
     /// nhóm. Chỉ đọc.
     pub async fn get_list_board(&self, group_id: &str, page: u32, count: u32) -> Result<ListBoard> {
@@ -301,6 +355,22 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&create_poll_params("5", &o, "IMEI")).unwrap(),
             r#"{"group_id":"5","question":"Đi đâu?","options":["A","B"],"expired_time":0,"pinAct":false,"allow_multi_choices":true,"allow_add_new_option":false,"is_hide_vote_preview":false,"is_anonymous":true,"poll_type":0,"src":1,"imei":"IMEI"}"#
+        );
+    }
+
+    #[test]
+    fn add_poll_options_json() {
+        let p =
+            add_poll_options_params(7, &["Đà Lạt".into(), "Nói \"không\"".into()], &[3]).unwrap();
+        assert_eq!(
+            serde_json::to_string(&p).unwrap(),
+            r#"{"poll_id":7,"new_options":"[{\"voted\":false,\"content\":\"Đà Lạt\"},{\"voted\":false,\"content\":\"Nói \\\"không\\\"\"}]","voted_option_ids":[3]}"#
+        );
+        let p = add_poll_options_params(7, &["A".into()], &[]).unwrap();
+        assert!(
+            serde_json::to_string(&p)
+                .unwrap()
+                .ends_with(r#""voted_option_ids":[]}"#)
         );
     }
 

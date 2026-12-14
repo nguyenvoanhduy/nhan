@@ -2,17 +2,20 @@
 //!
 //! Mỗi nhóm API nằm trong một file con với `impl Zalo { ... }` riêng:
 //! `friend` (danh bạ), `group` (nhóm + quản trị nhóm), `message` (tin nhắn), `misc` (sticker,
-//! ghim, tắt thông báo), `upload` (gửi ảnh/tệp), `profile` (tên gợi nhớ, chặn, sửa hồ sơ, ảnh
-//! đại diện), `board` (bình chọn, bảng tin, ghi chú, thẻ phân loại).
+//! ghim, tắt thông báo), `upload` (gửi ảnh/tệp/album), `media_msg` (tin video, tin thoại),
+//! `profile` (tên gợi nhớ, chặn, sửa hồ sơ, ảnh đại diện), `board` (bình chọn, bảng tin, ghi
+//! chú, thẻ phân loại).
 
 mod board;
 mod friend;
 mod group;
+mod media_msg;
 mod message;
 mod misc;
 mod profile;
 mod upload;
 
+pub use media_msg::{AudioFormat, VideoMessage, VoiceMessage, audio_format, is_mp4};
 pub use message::{
     CloudMessagePage, DestType, ForwardFail, ForwardPayload, ForwardReference, ForwardResult,
     ForwardSuccess, MAX_MESSAGES_PER_SEND, MessageContent, MessageRef, ReactionIcon, TextStyle,
@@ -20,9 +23,9 @@ pub use message::{
 };
 pub use profile::ProfileGender;
 pub use upload::{
-    AttachmentKind, FILE_DONE_TIMEOUT, FileDoneWaiters, ImageFormat, ImageInfo, PendingFile,
-    ShareFileLimits, Uploaded, UploadedFile, UploadedImage, chunk_count, chunk_range,
-    file_extension, image_info, md5_hex,
+    AlbumSlot, AttachmentKind, FILE_DONE_TIMEOUT, FileDoneWaiters, ImageFormat, ImageInfo,
+    ImageSendOptions, PendingFile, ShareFileLimits, Uploaded, UploadedFile, UploadedImage,
+    chunk_count, chunk_range, file_extension, image_info, md5_hex,
 };
 
 use reqwest::Client;

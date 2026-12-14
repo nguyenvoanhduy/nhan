@@ -826,6 +826,71 @@ impl Backend for RealBackend {
             move |core| async move { core.set_conversation_label(&thread_id, label_id).await },
         )
     }
+
+    // ---------------------------------------------------------------- Phase 6.6
+
+    fn send_media(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        images: Vec<OutgoingFile>,
+        caption: Option<String>,
+        mentions: Vec<Mention>,
+    ) -> BoxFut<'_, BResult<Vec<Message>>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(move |core| async move {
+            core.send_media(&thread_id, kind, images, caption, mentions)
+                .await
+        })
+    }
+
+    fn send_video(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        video: OutgoingFile,
+        thumb: OutgoingFile,
+        duration_ms: u64,
+        width: u32,
+        height: u32,
+        caption: Option<String>,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(move |core| async move {
+            core.send_video(
+                &thread_id,
+                kind,
+                video,
+                thumb,
+                duration_ms,
+                width,
+                height,
+                caption,
+            )
+            .await
+        })
+    }
+
+    fn send_voice(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        audio: OutgoingFile,
+        duration_ms: u64,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(move |core| async move {
+            core.send_voice(&thread_id, kind, audio, duration_ms).await
+        })
+    }
+
+    fn add_poll_options(
+        &self,
+        poll_id: u64,
+        options: Vec<String>,
+    ) -> BoxFut<'_, BResult<PollDetail>> {
+        self.run_core(move |core| async move { core.add_poll_options(poll_id, &options).await })
+    }
 }
 
 #[cfg(test)]
@@ -889,6 +954,43 @@ mod tests {
         let err = rt.block_on(b.user_profile("u")).unwrap_err();
         assert!(err.contains("Chưa đăng nhập"), "{err}");
         let err = rt.block_on(b.group_board("g")).unwrap_err();
+        assert!(err.contains("Chưa đăng nhập"), "{err}");
+        // Phase 6.6: gửi media / thêm phương án khi chưa đăng nhập → lỗi thân thiện.
+        let img = OutgoingFile {
+            name: "a.png".into(),
+            bytes: vec![1, 2, 3],
+            mime: None,
+        };
+        let err = rt
+            .block_on(b.send_media(
+                "x",
+                ThreadKind::User,
+                vec![img.clone()],
+                Some("chú thích".into()),
+                Vec::new(),
+            ))
+            .unwrap_err();
+        assert!(err.contains("Chưa đăng nhập"), "{err}");
+        let err = rt
+            .block_on(b.send_video(
+                "x",
+                ThreadKind::User,
+                img.clone(),
+                img.clone(),
+                1,
+                0,
+                0,
+                None,
+            ))
+            .unwrap_err();
+        assert!(err.contains("Chưa đăng nhập"), "{err}");
+        let err = rt
+            .block_on(b.send_voice("x", ThreadKind::User, img, 1000))
+            .unwrap_err();
+        assert!(err.contains("Chưa đăng nhập"), "{err}");
+        let err = rt
+            .block_on(b.add_poll_options(1, vec!["A".into()]))
+            .unwrap_err();
         assert!(err.contains("Chưa đăng nhập"), "{err}");
         drop(b);
         let _ = std::fs::remove_dir_all(&dir);

@@ -17,7 +17,7 @@ use time::OffsetDateTime;
 use tokio::sync::{broadcast, mpsc};
 use zproto::api::{
     AttachmentKind, FILE_DONE_TIMEOUT, FileDoneWaiters, ForwardPayload, ImageFormat,
-    MessageContent, MessageRef, Uploaded, image_info,
+    MessageContent, MessageRef, Uploaded, UploadedImage, image_info,
 };
 use zproto::types::RawMessage;
 use zproto::types::event::FriendEventKind;
@@ -77,6 +77,8 @@ const PROFILE_ACTION_LIMIT_KEY: &str = "profile-action";
 mod board;
 mod group_admin;
 mod local_media;
+// Phase 6.6: album, video, tin thoại.
+mod media_send;
 mod profile;
 
 /// Lõi ứng dụng; nhân bản rẻ (Arc).
@@ -770,16 +772,7 @@ impl Core {
 
         let raw_quote = quote.map(raw_for_quote);
         let content = MessageContent {
-            mentions: pending
-                .mentions
-                .iter()
-                .map(|m| zproto::types::Mention {
-                    uid: m.user_id.clone(),
-                    pos: i64::from(m.pos),
-                    len: i64::from(m.len),
-                    kind: i64::from(m.user_id == "-1"),
-                })
-                .collect(),
+            mentions: raw_mentions(&pending.mentions),
             ..MessageContent::new(text)
         };
         let sent = zalo
@@ -935,31 +928,11 @@ impl Core {
             .await?;
         match up {
             Uploaded::Image(img) => {
-                let url = if img.normal_url.is_empty() {
-                    img.hd_url.clone()
-                } else {
-                    img.normal_url.clone()
-                };
-                let content = Content::Image {
-                    url,
-                    thumb_url: Some(img.thumb_url.clone()).filter(|t| !t.is_empty()),
-                    width: Some(img.width),
-                    height: Some(img.height),
-                    caption: None,
-                };
-                self.update_pending(pending, content)?;
+                self.show_uploaded_image(pending, &img)?;
                 Ok(zalo.send_image(&img, "", &thread_id, tt, client_ms).await?)
             }
             Uploaded::File(p) => {
-                let url = self
-                    .inner
-                    .uploads
-                    .wait(&p.file_id, FILE_DONE_TIMEOUT)
-                    .await
-                    .map_err(|e| {
-                        tracing::warn!("chờ file_done lỗi: {e}");
-                        Error::Data("Zalo chưa báo xử lý xong tệp, hãy thử gửi lại".into())
-                    })?;
+                let url = self.wait_file_url(&p.file_id).await?;
                 let file = p.complete(url);
                 let content = Content::File {
                     url: file.file_url.clone(),
@@ -970,6 +943,39 @@ impl Core {
                 Ok(zalo.send_file(&file, &thread_id, tt).await?)
             }
         }
+    }
+
+    /// Gắn URL ảnh vừa tải lên vào tin "đang gửi" (giữ chú thích nếu có).
+    fn show_uploaded_image(&self, pending: &mut Message, img: &UploadedImage) -> Result<()> {
+        let url = if img.normal_url.is_empty() {
+            img.hd_url.clone()
+        } else {
+            img.normal_url.clone()
+        };
+        let caption = match &pending.content {
+            Content::Image { caption, .. } => caption.clone(),
+            _ => None,
+        };
+        let content = Content::Image {
+            url,
+            thumb_url: Some(img.thumb_url.clone()).filter(|t| !t.is_empty()),
+            width: Some(img.width),
+            height: Some(img.height),
+            caption,
+        };
+        self.update_pending(pending, content)
+    }
+
+    /// Chờ `file_done` của tệp vừa tải lên (URL tới qua realtime).
+    async fn wait_file_url(&self, file_id: &str) -> Result<String> {
+        self.inner
+            .uploads
+            .wait(file_id, FILE_DONE_TIMEOUT)
+            .await
+            .map_err(|e| {
+                tracing::warn!("chờ file_done lỗi: {e}");
+                Error::Data("Zalo chưa báo xử lý xong tệp, hãy thử gửi lại".into())
+            })
     }
 
     /// Gửi sticker (hiện "đang gửi" trước, như tin chữ).
@@ -1716,6 +1722,19 @@ impl Error {
             Error::NotLoggedIn | Error::Zalo(zproto::Error::Login(_) | zproto::Error::NotLoggedIn)
         )
     }
+}
+
+/// `@nhắc tên` của giao diện → dạng `zproto` (`uid == "-1"` là @Tất cả, `type` 1).
+fn raw_mentions(mentions: &[Mention]) -> Vec<zproto::types::Mention> {
+    mentions
+        .iter()
+        .map(|m| zproto::types::Mention {
+            uid: m.user_id.clone(),
+            pos: i64::from(m.pos),
+            len: i64::from(m.len),
+            kind: i64::from(m.user_id == "-1"),
+        })
+        .collect()
 }
 
 /// Tin "đang gửi" của mình với `client_id` = `client_ms`.

@@ -23,6 +23,44 @@ fn poll_i64(poll_id: u64) -> Result<i64> {
         .ok_or_else(|| Error::Data("mã bình chọn không hợp lệ".into()))
 }
 
+/// Kiểm tra / làm sạch phương án thêm vào `current` (xem [`Core::add_poll_options`]).
+fn new_poll_options(current: &PollDetail, options: &[String]) -> Result<Vec<String>> {
+    let mut seen: Vec<String> = current
+        .options
+        .iter()
+        .map(|o| o.text.trim().to_lowercase())
+        .collect();
+    let mut out = Vec::new();
+    for o in options {
+        let t = o.trim();
+        if t.is_empty() {
+            continue;
+        }
+        if t.chars().count() > MAX_POLL_TEXT_CHARS {
+            return Err(Error::Data(format!(
+                "phương án tối đa {MAX_POLL_TEXT_CHARS} ký tự"
+            )));
+        }
+        let key = t.to_lowercase();
+        if seen.contains(&key) {
+            continue;
+        }
+        seen.push(key);
+        out.push(t.to_owned());
+    }
+    if out.is_empty() {
+        return Err(Error::Data(
+            "hãy nhập phương án mới (khác các phương án đã có)".into(),
+        ));
+    }
+    if current.options.len() + out.len() > MAX_POLL_OPTIONS {
+        return Err(Error::Data(format!(
+            "bình chọn tối đa {MAX_POLL_OPTIONS} phương án"
+        )));
+    }
+    Ok(out)
+}
+
 /// Gắn / bỏ thẻ cho hội thoại trên danh sách thẻ thô: bỏ `thread_id` khỏi mọi thẻ, rồi thêm vào
 /// thẻ `label_id` (nếu có). `user_prefix`: tiền tố của id 1-1 (`""` hoặc `"u"`, theo dữ liệu
 /// sẵn có). Trả `Ok(false)` nếu không có gì đổi; lỗi nếu không có thẻ `label_id`.
@@ -207,6 +245,38 @@ impl Core {
         Ok(id)
     }
 
+    /// Thêm phương án vào bình chọn (Phase 6.6). Cho phép khi bình chọn chưa khoá và (cho thành
+    /// viên thêm phương án, hoặc mình là người tạo). Phương án: bỏ khoảng trắng, bỏ trùng (kể cả
+    /// trùng phương án sẵn có, không phân biệt hoa thường), ≤ 200 ký tự, tổng ≤ 30. Phiếu đang
+    /// chọn của mình được giữ nguyên. Trả chi tiết mới và báo `PollChanged`.
+    pub async fn add_poll_options(&self, poll_id: u64, options: &[String]) -> Result<PollDetail> {
+        let id = poll_i64(poll_id)?;
+        let current = self.poll(poll_id).await?;
+        if current.closed {
+            return Err(Error::Data("bình chọn đã khoá".into()));
+        }
+        let uid = self.own_id().ok_or(Error::NotLoggedIn)?;
+        let is_creator = current.creator_id.as_deref() == Some(uid.as_str());
+        if !current.allow_add_option && !is_creator {
+            return Err(Error::Data(
+                "bình chọn này không cho thành viên thêm phương án".into(),
+            ));
+        }
+        let new = new_poll_options(&current, options)?;
+        let voted: Vec<i64> = current
+            .options
+            .iter()
+            .filter(|o| o.voted)
+            .filter_map(|o| i64::try_from(o.id).ok())
+            .collect();
+        let zalo = self.zalo()?;
+        self.inner.limiter.acquire(GROUP_ACTION_LIMIT_KEY).await;
+        zalo.add_poll_options(id, &new, &voted).await?;
+        let fresh = self.poll(poll_id).await?;
+        self.emit(AppEvent::PollChanged { poll_id });
+        Ok(fresh)
+    }
+
     /// Khoá bình chọn (người tạo, hoặc trưởng/phó nhóm).
     pub async fn lock_poll(&self, poll_id: u64) -> Result<()> {
         let id = poll_i64(poll_id)?;
@@ -355,6 +425,51 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared::model::PollOption;
+
+    fn poll_with(texts: &[&str]) -> PollDetail {
+        PollDetail {
+            id: 1,
+            group_id: "5".into(),
+            question: "Q".into(),
+            options: texts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| PollOption {
+                    id: i as u64 + 1,
+                    text: (*t).into(),
+                    votes: 0,
+                    voted: false,
+                    voter_ids: Vec::new(),
+                })
+                .collect(),
+            creator_id: Some("1".into()),
+            multi_choice: false,
+            allow_add_option: true,
+            anonymous: false,
+            closed: false,
+            expires_at: None,
+            total_voters: 0,
+        }
+    }
+
+    #[test]
+    fn new_poll_options_rules() {
+        let p = poll_with(&["Đà Lạt", "Huế"]);
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        // Bỏ trống, bỏ trùng (kể cả với phương án sẵn có, không phân biệt hoa thường).
+        assert_eq!(
+            new_poll_options(&p, &s(&["  Hội An ", "", "huế", "hội an", "Sa Pa"])).unwrap(),
+            ["Hội An", "Sa Pa"]
+        );
+        assert!(new_poll_options(&p, &s(&["  ", "ĐÀ LẠT"])).is_err());
+        assert!(new_poll_options(&p, &["x".repeat(201)]).is_err());
+        assert!(new_poll_options(&p, &["ầ".repeat(200)]).is_ok());
+        let many: Vec<String> = (0..28).map(|i| format!("P{i}")).collect();
+        assert_eq!(new_poll_options(&p, &many).unwrap().len(), 28);
+        let too_many: Vec<String> = (0..29).map(|i| format!("P{i}")).collect();
+        assert!(new_poll_options(&p, &too_many).is_err());
+    }
 
     fn label(id: i64, convs: &[&str]) -> LabelData {
         LabelData {

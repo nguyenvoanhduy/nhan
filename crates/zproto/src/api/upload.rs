@@ -7,12 +7,13 @@
 //!      `fileId`, URL tới **sau** qua WebSocket (`cmd 601`, `act_type == "file_done"`,
 //!      [`crate::Event::FileDone`]). Bên gọi phải có listener đang chạy, đưa mọi `FileDone`
 //!      vào một [`FileDoneWaiters`] rồi `wait(file_id)` (có timeout) → [`PendingFile::complete`].
-//! 2. [`Zalo::send_image`] / [`Zalo::send_file`] gửi tin cho phần đã tải lên.
+//! 2. [`Zalo::send_image`] / [`Zalo::send_image_with`] / [`Zalo::send_file`] gửi tin cho phần
+//!    đã tải lên. Album (≥ 2 ảnh gửi cùng lúc) = mỗi ảnh một tin mang cùng `groupLayoutId`
+//!    ([`AlbumSlot`]); chú thích một ảnh đơn nằm ở `desc` (+ `mentionInfo` trong nhóm).
 //!
 //! Giới hạn kích thước/chunk/đuôi cấm lấy từ `settings.features.sharefile`
 //! ([`ShareFileLimits`]). Kích thước ảnh đọc từ header PNG/JPEG/GIF/WebP ([`image_info`]),
-//! không giải mã ảnh. Chưa làm: album nhiều ảnh, @nhắc tên trong chú thích, GIF động (mục 7.4)
-//! — GIF được gửi như tệp.
+//! không giải mã ảnh. Chưa làm: GIF động (mục 7.4) — GIF được gửi như tệp.
 
 use std::collections::HashMap;
 use std::ops::Range;
@@ -28,10 +29,10 @@ use tokio::sync::oneshot;
 
 use super::Zalo;
 use super::friend::{encrypt, missing};
-use super::message::{MessageRef, parse_msg_id};
+use super::message::{MessageRef, mention_info, parse_msg_id};
 use crate::context::value_to_id;
 use crate::http::{self, api_headers};
-use crate::types::ThreadType;
+use crate::types::{Mention, ThreadType};
 use crate::{Error, Result};
 
 /// zca-js giữ callback `file_done` 5 phút.
@@ -538,7 +539,7 @@ fn upload_type_param(kind: ThreadType) -> &'static str {
 }
 
 /// `file[0]/api/{message|group}/<path>`.
-fn attachment_url(file_service: &str, kind: ThreadType, path: &str) -> String {
+pub(super) fn attachment_url(file_service: &str, kind: ThreadType, path: &str) -> String {
     let scope = match kind {
         ThreadType::Group => "group",
         ThreadType::User => "message",
@@ -621,6 +622,28 @@ impl ChunkReply {
     }
 }
 
+/// Vị trí một ảnh trong album (zca-js `handleAttachment` khi gửi > 1 ảnh): mọi ảnh của album
+/// mang cùng `groupLayoutId`, `idInGroup` từ 0, `totalItemInGroup` = số ảnh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AlbumSlot {
+    /// zca-js: `Date.now().toString()` lúc gửi.
+    pub group_layout_id: String,
+    pub index: u32,
+    pub total: u32,
+}
+
+/// Tuỳ chọn gửi ảnh ([`Zalo::send_image_with`]).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ImageSendOptions<'a> {
+    /// Chú thích (`desc`); rỗng = không có.
+    pub caption: &'a str,
+    /// `@nhắc tên` trong chú thích (vị trí UTF-16). Như zca-js: chỉ dùng cho **nhóm** và **ảnh
+    /// đơn** (album bỏ qua — zca-js gửi chú thích album thành tin chữ riêng).
+    pub mentions: &'a [Mention],
+    /// `Some` = ảnh thuộc album.
+    pub album: Option<&'a AlbumSlot>,
+}
+
 /// Params gửi một ảnh (`photo_original/send`, mục 7.3).
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -645,20 +668,39 @@ struct ImageSendParams<'a> {
     zsource: i32,
     ttl: i64,
     jcp: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_layout_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    is_group_layout: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id_in_group: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_item_in_group: Option<u32>,
+    /// `{"groupMediaMsg":{"groupLayoutId":"<id>"}}` (chuỗi JSON).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ext_msg_prop: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mention_info: Option<String>,
 }
 
 fn image_send_params<'a>(
     img: &'a UploadedImage,
-    caption: &'a str,
+    opts: &ImageSendOptions<'a>,
     thread_id: &'a str,
     kind: ThreadType,
     client_id: i64,
-) -> ImageSendParams<'a> {
+) -> Result<ImageSendParams<'a>> {
     let group = kind == ThreadType::Group;
-    ImageSendParams {
+    let album = opts.album;
+    // zca-js: `isMentionsValid && canBeDesc && !quote` — nhóm, đúng một ảnh.
+    let mention_info = match album {
+        Some(_) => None,
+        None => mention_info(opts.caption, opts.mentions, kind)?,
+    };
+    Ok(ImageSendParams {
         photo_id: &img.photo_id,
         client_id: client_id.to_string(),
-        desc: caption,
+        desc: opts.caption,
         width: img.width,
         height: img.height,
         toid: (!group).then_some(thread_id),
@@ -672,7 +714,18 @@ fn image_send_params<'a>(
         zsource: -1,
         ttl: 0,
         jcp: r#"{"convertible":"jxl"}"#,
-    }
+        group_layout_id: album.map(|a| a.group_layout_id.as_str()),
+        is_group_layout: album.map(|_| 1),
+        id_in_group: album.map(|a| a.index),
+        total_item_in_group: album.map(|a| a.total),
+        ext_msg_prop: album.map(|a| {
+            format!(
+                r#"{{"groupMediaMsg":{{"groupLayoutId":"{}"}}}}"#,
+                a.group_layout_id
+            )
+        }),
+        mention_info,
+    })
 }
 
 /// Params gửi một tệp (`asyncfile/msg`, mục 7.3). `extention` đúng chính tả của Zalo.
@@ -841,10 +894,28 @@ impl Zalo {
         kind: ThreadType,
         client_id: i64,
     ) -> Result<MessageRef> {
+        let opts = ImageSendOptions {
+            caption,
+            ..ImageSendOptions::default()
+        };
+        self.send_image_with(image, &opts, thread_id, kind, client_id)
+            .await
+    }
+
+    /// Như [`Self::send_image`] kèm `@nhắc tên` trong chú thích và/hoặc vị trí trong album.
+    /// Album: gọi lần lượt cho từng ảnh với cùng [`AlbumSlot::group_layout_id`].
+    pub async fn send_image_with(
+        &self,
+        image: &UploadedImage,
+        opts: &ImageSendOptions<'_>,
+        thread_id: &str,
+        kind: ThreadType,
+        client_id: i64,
+    ) -> Result<MessageRef> {
         if thread_id.is_empty() {
             return Err(missing("threadId"));
         }
-        let params = image_send_params(image, caption, thread_id, kind, client_id);
+        let params = image_send_params(image, opts, thread_id, kind, client_id)?;
         let base = attachment_url(self.session.service("file")?, kind, "photo_original/send");
         let data = self.post_attachment(&base, &params).await?;
         Ok(MessageRef {
@@ -1027,17 +1098,80 @@ mod tests {
     #[test]
     fn image_send_json() {
         let img = image();
-        let p = image_send_params(&img, "chú thích", "123", ThreadType::User, 1800);
+        let cap = ImageSendOptions {
+            caption: "chú thích",
+            ..Default::default()
+        };
+        let p = image_send_params(&img, &cap, "123", ThreadType::User, 1800).unwrap();
         assert_eq!(
             to_json(&p),
             r#"{"photoId":"777","clientId":"1800","desc":"chú thích","width":64,"height":32,"toid":"123","rawUrl":"https://n","hdUrl":"https://h","thumbUrl":"https://t","normalUrl":"https://n","hdSize":"100","zsource":-1,"ttl":0,"jcp":"{\"convertible\":\"jxl\"}"}"#
         );
-        let p = image_send_params(&img, "", "9", ThreadType::Group, 1);
+        let p = image_send_params(&img, &Default::default(), "9", ThreadType::Group, 1).unwrap();
         let v: Value = serde_json::from_str(&to_json(&p)).unwrap();
         assert_eq!(v["grid"], "9");
         assert_eq!(v["oriUrl"], "https://n");
         assert!(v.get("toid").is_none() && v.get("normalUrl").is_none());
         assert_eq!(v["desc"], "");
+        assert!(v.get("mentionInfo").is_none() && v.get("groupLayoutId").is_none());
+    }
+
+    fn mention(uid: &str, pos: i64, len: i64) -> Mention {
+        Mention {
+            uid: uid.into(),
+            pos,
+            len,
+            kind: 0,
+        }
+    }
+
+    #[test]
+    fn image_caption_mentions() {
+        let img = image();
+        let mentions = [mention("3000", 0, 4), mention("-1", 5, 4)];
+        let opts = ImageSendOptions {
+            caption: "@Lan @All xem ảnh",
+            mentions: &mentions,
+            album: None,
+        };
+        // Nhóm + ảnh đơn → mentionInfo sau jcp (thứ tự khoá như zca-js).
+        let p = image_send_params(&img, &opts, "9", ThreadType::Group, 1).unwrap();
+        let s = to_json(&p);
+        assert!(s.ends_with(
+            r#""jcp":"{\"convertible\":\"jxl\"}","mentionInfo":"[{\"pos\":0,\"uid\":\"3000\",\"len\":4,\"type\":0},{\"pos\":5,\"uid\":\"-1\",\"len\":4,\"type\":1}]"}"#
+        ), "{s}");
+        // 1-1: bỏ mention (zca-js `handleMentions` chỉ nhóm).
+        let p = image_send_params(&img, &opts, "123", ThreadType::User, 1).unwrap();
+        assert!(!to_json(&p).contains("mentionInfo"));
+        // Tổng độ dài mention vượt chú thích → lỗi.
+        let bad = [mention("3000", 0, 40)];
+        let opts = ImageSendOptions {
+            caption: "ngắn",
+            mentions: &bad,
+            album: None,
+        };
+        assert!(image_send_params(&img, &opts, "9", ThreadType::Group, 1).is_err());
+    }
+
+    #[test]
+    fn image_album_json() {
+        let img = image();
+        let slot = AlbumSlot {
+            group_layout_id: "1700000000000".into(),
+            index: 1,
+            total: 3,
+        };
+        let mentions = [mention("3000", 0, 2)];
+        let opts = ImageSendOptions {
+            caption: "",
+            mentions: &mentions,
+            album: Some(&slot),
+        };
+        let p = image_send_params(&img, &opts, "9", ThreadType::Group, 1801).unwrap();
+        assert_eq!(
+            to_json(&p),
+            r#"{"photoId":"777","clientId":"1801","desc":"","width":64,"height":32,"grid":"9","rawUrl":"https://n","hdUrl":"https://h","thumbUrl":"https://t","oriUrl":"https://n","hdSize":"100","zsource":-1,"ttl":0,"jcp":"{\"convertible\":\"jxl\"}","groupLayoutId":"1700000000000","isGroupLayout":1,"idInGroup":1,"totalItemInGroup":3,"extMsgProp":"{\"groupMediaMsg\":{\"groupLayoutId\":\"1700000000000\"}}"}"#
+        );
     }
 
     #[test]

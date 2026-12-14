@@ -434,6 +434,7 @@ kiểu ở `zproto/src/types/{board,group,friend}.rs`. "Live" = đã gọi thậ
 | votePoll | GET `group[0]/api/poll/vote` | `{poll_id, option_ids:[...], imei}` — `option_ids` là **toàn bộ** lựa chọn sau khi bấm (rỗng = rút phiếu) | `{options: PollOption[]}` |
 | createPoll | POST `group[0]/api/poll/create` | `{group_id, question, options:[str], expired_time (ms, 0 = không hạn), pinAct:false, allow_multi_choices, allow_add_new_option, is_hide_vote_preview, is_anonymous, poll_type:0, src:1, imei}` | `PollDetail` |
 | lockPoll | POST `group[0]/api/poll/end` | `{poll_id, imei}` | `""` |
+| addPollOptions (6.6) | GET `group[0]/api/poll/option/add` | `{poll_id, new_options: JSON[{voted:false, content}], voted_option_ids:[id mình đang chọn]}` — **không** có imei | `{options: PollOption[]}`. Nhắn: chỉ khi chưa khoá và (`allow_add_new_option` hoặc mình tạo); bỏ trùng (kể cả với phương án cũ), ≤ 200 ký tự, tổng ≤ 30; đọc lại `getPollDetail` sau khi thêm. Chưa live |
 | getListBoard | GET `group_board[0]/api/board/list` | `{group_id, board_type:0, page, count, last_id:0, last_type:0, imei}` | `{items:[{boardType 1 ghi chú / 2 tin ghim / 3 bình chọn, data}], count}`; `data` = `TopicDetail {id, type, color, emoji, startTime, duration, params (chuỗi JSON: title, msg_type, global_msg_id, senderUid…), creatorId, editorId, createTime, editTime, repeat}` hoặc `PollDetail` |
 | createNote | POST `group_board[0]/api/board/topic/createv2` | `{grid, type:0, color:-16777216, emoji:"", startTime:-1, duration:-1, params: JSON{title}, repeat:0, src:1, imei, pinAct: 0/1}` | `TopicDetail` |
 | getLabels | GET `label[0]/api/convlabel/get` | `{imei}` | `{labelData (**chuỗi JSON**: [{id, text, textKey, conversations[], color "#rrggbb", offset, emoji, createTime}]), version, lastUpdateTime}`. **Live**: decode OK, 6 thẻ mặc định, version 1, chưa thẻ nào gắn hội thoại |
@@ -541,12 +542,67 @@ Params **video/others**:
   clientId: clientFileId, fType: 1, fileCount: 0, fdata: "{}", toid|grid, fileUrl, zsource: -1, ttl: 0 }
 ```
 Response: `{msgId}` cho mỗi attachment.
-(Video dạng "video player" có API riêng `sendVideo` — ngoài MVP; qua `sendMessage` video được gửi như file.)
+(Video dạng "video player" có API riêng `sendVideo` — mục 7.5; qua `sendMessage` video được gửi như file.)
+
+**Album + chú thích (Phase 6.6, theo `handleAttachment`):**
+- `n > 1` ảnh → mọi ảnh có chung `groupLayoutId = String(Date.now())`, `isGroupLayout: 1`, `idInGroup` 0..n-1,
+  `totalItemInGroup: n`, `extMsgProp: "{\"groupMediaMsg\":{\"groupLayoutId\":\"<id>\"}}"` (chuỗi JSON, không khoảng trắng).
+  zca-js gửi các tin ảnh **song song**; Nhắn tải lên hết rồi gửi lần lượt (một lượt rate-limit cho cả album).
+- Chú thích album: `canBeDesc` chỉ đúng với **một** ảnh jpg/jpeg/png/webp → với album, `sendMessage` gửi chữ (kèm
+  `mentionInfo`) thành **tin chữ riêng trước**, rồi các ảnh với `desc: ""`. Nhắn làm y như vậy.
+- Ảnh đơn: `desc` = chú thích; `mentionInfo` (JSON `[{pos, uid, len, type}]`, vị trí UTF-16, `type` 1 khi `uid == "-1"`)
+  chỉ khi **nhóm** và không trích dẫn (`isMentionsValid && canBeDesc && !quote`). 1-1 bỏ mention.
+- Tin nhận: mỗi ảnh album vẫn là một `chat.photo` riêng; Nhắn **chưa gom** album khi hiển thị (bỏ qua `groupLayoutId`
+  nếu có trong `params` — chưa có mẫu live để biết nó nằm ở đâu).
+- Chưa kiểm chứng live (không gửi thật trong phiên làm việc này).
 
 ### 7.4 GIF
 1. `upthumb`: POST `file[0]/api/message/upthumb?params=enc{clientId: ms(), imei}` multipart field `fileContent` (filename `blob`, `image/png`) chứa chính file gif → `{url, hdUrl, fileId, clientFileId}`.
 2. POST `file[0]/api/{message|group}/gif?nretry=0&params=enc&type=1` multipart field `chunkContent` (toàn bộ file), params:
    `{clientId: String(ms()), fileName, totalSize, width, height, msg, type:1, ttl:0, visibility:0 (nhóm), toid|grid, thumb: upthumb.url, checksum: md5hex(file), totalChunk:1, chunkId:1}`.
+
+### 7.5 Tin video (`sendVideo`) và tin thoại (`sendVoice`) — Phase 6.6
+Cả hai chỉ nhận **URL đã có**. zca-js không có hàm tải lên riêng: tải bằng `uploadAttachment` (mục 7.2) — `.mp4` đi
+`asyncfile/upload` (loại "video"), `.m4a` đi `asyncfile/upload` (loại "others"); URL tới qua `file_done`. Ảnh thu nhỏ của
+video: Nhắn tải như **ảnh** (`photo_original/upload`, không gửi tin ảnh) và dùng `normalUrl` (rỗng thì `hdUrl`/`thumbUrl`).
+
+| API | Method & URL | Tham số | Response |
+|---|---|---|---|
+| sendVideo | POST `file[0]/api/message/forward` (1-1) hoặc `file[0]/api/group/forward` (nhóm) (chỉ `zpw_ver/zpw_type`, **không** `nretry`), body `params=enc` | 1-1 `{toId, clientId: String(ms), ttl:0, zsource:704, msgType:5, msgInfo, imei}`; nhóm `{grid, visibility:0, clientId, ttl, zsource:704, msgType:5, msgInfo, imei}`. `msgInfo` = JSON `{videoUrl, thumbUrl, duration (ms), width (mặc định 1280), height (720), fileSize, properties:{color:-1, size:-1, type:1003, subType:0, ext:{sSrcType:-1, sSrcStr:"", msg_warning_type:0}}, title: chú thích}` | `{msgId}` (số) |
+| sendVoice | như trên | 1-1 `{toId, ttl:0, zsource:-1, msgType:3, clientId: String(ms), msgInfo, imei}`; nhóm thêm `grid, visibility:0` thay `toId`. `msgInfo` = JSON `{voiceUrl, m4aUrl: voiceUrl, fileSize}` — **không** có thời lượng | `{msgId}` (chuỗi) |
+
+- Chú ý `toId` (chữ I hoa) — khác `toid` của các API gửi khác.
+- `fileSize`: zca-js lấy bằng request **HEAD** tới URL (`content-length`); Nhắn biết sẵn cỡ tệp nên không gọi HEAD.
+- `clientId` của `sendVideo`/`sendVoice` là `cliMsgId` của tin (Nhắn dùng đúng `client_id` của tin "đang gửi"); upload
+  dùng `clientId` riêng (zca-js cũng vậy).
+- Video: @nhắc tên chưa hỗ trợ (zca-js để `@TODO`). Nhắn chỉ nhận tệp có box `ftyp` (MP4/MOV) và luôn đặt đuôi `.mp4`;
+  giới hạn cỡ theo `sharefile.max_size_share_file_v3`. `width/height = 0` → lấy theo ảnh thu nhỏ.
+- **Định dạng tin thoại** (quyết định của Nhắn): Zalo đặt tên trường `m4aUrl` và điện thoại phát M4A/AAC. Nhắn đọc header
+  (không giải mã, không thêm codec): chỉ gửi **MP4/M4A có sample entry `mp4a` (AAC)** trong `moov`, tải lên với tên
+  `ghi-am-<ms>.m4a`. WebM, Ogg, MP4-Opus (Chromium `MediaRecorder` "audio/mp4" mặc định có thể ra Opus) → **từ chối** với
+  lỗi tiếng Việt rõ ràng ("… điện thoại Zalo không phát được. Cần ghi âm dạng M4A (AAC)"). UI nên thử
+  `MediaRecorder.isTypeSupported("audio/mp4;codecs=mp4a.40.2")` trước.
+- Chưa kiểm chứng live (không gửi thật). Hình dạng tin nhận `chat.video.msg` / `chat.voice`: `href`, `thumb`,
+  `params.duration` (đã có trong mapping); dự phòng `duration` ở gốc content.
+
+### 7.6 Lịch sử chat 1-1 trước lần đăng nhập đầu — nghiên cứu (Phase 6.6, chỉ đọc)
+Đọc zca-js 2.4.0: `syncMessages.js`, `sync/{session,proto,zproto,zstd}.js`, `getGroupChatHistory.js`, `getCloudMessage.js`,
+`getArchivedChatList.js`, `listen.js` (`requestOldMessages`).
+
+| Cách | Đọc 1-1 cũ? | Ghi chú |
+|---|---|---|
+| `getGroupChatHistory` (`group[0]/api/group/history`) | Không | Chỉ nhóm, endpoint đã bị Zalo gỡ (`@deprecated`, zca-js #356). |
+| `getArchivedChatList` (`label[0]/api/archivedchat/list`, `{version:1, imei}`) | Không | Chỉ danh sách hội thoại lưu trữ, không có tin. |
+| WS `requestOldMessages` (cmd 510 sub 1, `{first:true, lastId, preIds:[]}`) | Hạn chế | Không theo hội thoại; trả `msgs[]` của mọi 1-1 sau `lastId` — hàng đợi tin của thiết bị web, không phải kho lịch sử. Đã dùng khi đồng bộ. |
+| `syncMessages` (WS cmd 590/591/592 + `decryptGlobalID` + tải lô mã hoá) | Có (mặc định 14 ngày, `from` tuỳ chọn) | Là tính năng "Đồng bộ tin nhắn" của Zalo Web: **điện thoại phải online và người dùng xác nhận** trên điện thoại; điện thoại tải lô dữ liệu lên, giải mã bằng thư viện **libzproto WASM của Zalo** (zca-js tải `.wasm` từ chat.zalo.me lúc chạy: Ed25519 + session record riêng), rồi giải nén zstd và giải protobuf. Cần WebSocket và chạy mã độc quyền của Zalo → **không làm** (không "chỉ đọc", không port được sang Rust nếu không tái hiện libzproto). |
+| `getCloudMessage` (`group_cloud_message[0]/api/cm/getrecentv2`) với **uid người bạn** + `isOA: 1` | **Không** (trả Cloud của tôi) | Thử **một lần** (2026-12-14, tài khoản phụ, chỉ HTTP): `error 0`, **6 tin**, `hasMore 0`, `isOld 0`, `isFiltered 0`. zca-js chỉ ghi `isOA` cho Official Account; Nhắn đã dùng nó cho "Cloud của tôi". Chưa kiểm chứng: tin có đúng thuộc cặp mình–bạn không, có tin trước lần đăng nhập đầu không, phân trang `getoldv2` với 1-1. `tests/live_phase66.rs` nay in thêm các cờ đó cho lần chạy tay sau. |
+
+**Lần kiểm chứng thứ hai (2026-12-14, bản test mới):** vẫn 6 tin nhưng **0/6 thuộc cặp mình–bạn**; loại tin
+`webchat`, `chat.undo`, `chat.delete`, cũ nhất ~2 ngày → đây là kho **"Cloud của tôi"** (tham số uid bị bỏ qua khi
+`isOA:1`), **không phải** lịch sử 1-1.
+
+Kết luận: **không có cách chỉ-đọc nào lấy lịch sử 1-1 trước lần đăng nhập đầu** ngoài `syncMessages` (cần điện thoại
+xác nhận + mã WASM độc quyền của Zalo) → không làm. Lịch sử 1-1 trong Nhắn bắt đầu từ lần đăng nhập đầu (như README ghi).
 
 ## 8. Điểm dễ sai / mơ hồ
 
@@ -568,7 +624,7 @@ Response: `{msgId}` cho mỗi attachment.
 13. `findUser` thêm `params` **hai lần** vào query (lỗi của zca-js, có vẻ vô hại); callback xử lý mã 216 thực tế không chạy vì lỗi đã ném trước.
 14. `getUserInfo`: ID phải có hậu tố `_0`; key trong `changed_profiles` chưa chắc có hậu tố hay không → xử lý cả hai.
 15. Group ID: `getCloudMessage` bỏ tiền tố `g`; `setPinnedConversations`/`getPinConversations` dùng `u<id>`/`g<id>`. Lưu ID thô không tiền tố trong DB.
-16. `getGroupChatHistory` đã chết; lịch sử nhóm dùng `getCloudMessage`. Lịch sử 1-1: chỉ có WS `requestOldMessages` (510) và `syncMessages` (WASM, ngoài MVP) — **khả năng lấy lịch sử 1-1 đầy đủ là hạn chế**, cần kiểm chứng live.
+16. `getGroupChatHistory` đã chết; lịch sử nhóm dùng `getCloudMessage`. Lịch sử 1-1: WS `requestOldMessages` (510), `syncMessages` (WASM + xác nhận trên điện thoại, không làm) `getCloudMessage` + `isOA:1` với uid 1-1 thực ra trả kho "Cloud của tôi" (đã kiểm chứng, mục 7.6) → không có lịch sử 1-1 chỉ-đọc.
 17. `zpw_ver=695/zpw_type=30` là fallback; có thể lỗi thời → nên dò từ Zalo Web và cho cấu hình.
 
 **WebSocket**

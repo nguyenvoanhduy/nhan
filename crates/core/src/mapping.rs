@@ -318,7 +318,7 @@ fn video(kind: &str, c: &Value) -> Content {
         Some(url) => Content::Video {
             url,
             thumb_url: str_field(c, "thumb").or_else(|| str_field(&params, "thumbUrl")),
-            duration_ms: num_field(&params, "duration"),
+            duration_ms: num_field(&params, "duration").or_else(|| num_field(c, "duration")),
             caption: str_field(c, "title"),
         },
         None => unsupported(kind, label::VIDEO.to_owned()),
@@ -330,7 +330,7 @@ fn voice(kind: &str, c: &Value) -> Content {
     match str_field(c, "href").or_else(|| first_str(&params, &["m4aUrl", "voiceUrl"])) {
         Some(url) => Content::Voice {
             url,
-            duration_ms: num_field(&params, "duration"),
+            duration_ms: num_field(&params, "duration").or_else(|| num_field(c, "duration")),
         },
         None => unsupported(kind, label::VOICE.to_owned()),
     }
