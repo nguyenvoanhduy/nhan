@@ -177,8 +177,32 @@ fn FriendsList() -> Element {
                                     class: "group flex h-[60px] cursor-pointer items-center gap-3 px-4 hover:bg-gray-50",
                                     title: "Nhắn tin với {u.display_name}",
                                     onclick: move |_| ui.chat_with(&backend, &id, ThreadKind::User),
-                                    Avatar { name: u.display_name.clone(), url: u.avatar_url.clone(), size: 44 }
+                                    button {
+                                        class: "rounded-full",
+                                        title: "Xem trang cá nhân",
+                                        onclick: {
+                                            let id = u.id.clone();
+                                            move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                ui.open_profile(&id);
+                                            }
+                                        },
+                                        Avatar { name: u.display_name.clone(), url: u.avatar_url.clone(), size: 44 }
+                                    }
                                     span { class: "flex-1 truncate text-[15px] text-gray-900", "{u.display_name}" }
+                                    button {
+                                        class: "flex items-center gap-1 rounded-md px-2 py-1 text-[13px] font-medium text-gray-600 opacity-0 transition group-hover:opacity-100 hover:bg-gray-100",
+                                        title: "Xem trang cá nhân",
+                                        onclick: {
+                                            let id = u.id.clone();
+                                            move |e: MouseEvent| {
+                                                e.stop_propagation();
+                                                ui.open_profile(&id);
+                                            }
+                                        },
+                                        Icon { name: I::User, size: 15 }
+                                        "Hồ sơ"
+                                    }
                                     span { class: "flex items-center gap-1 rounded-md px-2 py-1 text-[13px] font-medium text-primary opacity-0 transition group-hover:opacity-100",
                                         Icon { name: I::Chat, size: 15 }
                                         "Nhắn tin"
@@ -299,7 +323,15 @@ fn RequestCard(req: FriendRequest) -> Element {
     rsx! {
         div { class: "flex flex-col rounded-lg bg-surface p-4 shadow-[0_1px_2px_rgba(0,0,0,0.06)]",
             div { class: "flex items-center gap-3",
-                Avatar { name: u.display_name.clone(), url: u.avatar_url.clone(), size: 48 }
+                button {
+                    class: "rounded-full",
+                    title: "Xem trang cá nhân",
+                    onclick: {
+                        let id = u.id.clone();
+                        move |_| ui.open_profile(&id)
+                    },
+                    Avatar { name: u.display_name.clone(), url: u.avatar_url.clone(), size: 48 }
+                }
                 div { class: "min-w-0 flex-1",
                     div { class: "truncate text-[15px] font-semibold text-gray-900", "{u.display_name}" }
                     div { class: "text-[12.5px] text-gray-500", "{list_time(req.received_at)} · Muốn kết bạn" }

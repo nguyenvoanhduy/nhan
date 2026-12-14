@@ -57,11 +57,36 @@ pub fn now() -> Timestamp {
     OffsetDateTime::now_utc()
 }
 
+/// Độ lệch múi giờ của máy.
+pub fn local_offset() -> UtcOffset {
+    let secs = TZ_MINUTES.with(Cell::get) * 60;
+    UtcOffset::from_whole_seconds(secs).unwrap_or(UtcOffset::UTC)
+}
+
 /// Đổi sang giờ địa phương.
 pub fn local(ts: Timestamp) -> OffsetDateTime {
-    let secs = TZ_MINUTES.with(Cell::get) * 60;
-    let offset = UtcOffset::from_whole_seconds(secs).unwrap_or(UtcOffset::UTC);
-    ts.to_offset(offset)
+    ts.to_offset(local_offset())
+}
+
+/// Đọc giá trị của ô `datetime-local` ("YYYY-MM-DDTHH:MM", giờ địa phương) thành mốc thời gian.
+pub fn parse_local_datetime(s: &str) -> Option<Timestamp> {
+    let (date, time) = s.trim().split_once('T')?;
+    let mut d = date.split('-').map(str::parse::<i32>);
+    let (y, m, day) = (d.next()?.ok()?, d.next()?.ok()?, d.next()?.ok()?);
+    let mut t = time.split(':').map(str::parse::<u8>);
+    let (h, min) = (t.next()?.ok()?, t.next()?.ok()?);
+    let month = time::Month::try_from(u8::try_from(m).ok()?).ok()?;
+    let date = time::Date::from_calendar_date(y, month, u8::try_from(day).ok()?).ok()?;
+    let clock = time::Time::from_hms(h, min, 0).ok()?;
+    Some(time::PrimitiveDateTime::new(date, clock).assume_offset(local_offset()))
+}
+
+/// Chép chữ vào clipboard (qua JS).
+pub fn copy_text(text: &str) {
+    let _ = document::eval(&format!(
+        "navigator.clipboard?.writeText({}).catch(() => {{}});",
+        js_str(text)
+    ));
 }
 
 /// Mili giây Unix (để so thời gian, vd. throttle "đang soạn tin").
@@ -313,6 +338,16 @@ mod tests {
         assert_eq!(base64_decode("Z"), None);
         assert_eq!(base64_decode("Zm9v!"), None);
         assert_eq!(base64_decode("Zg==Zg=="), None);
+    }
+
+    #[test]
+    fn parses_datetime_local() {
+        let ts = parse_local_datetime("2026-12-18T20:30").expect("hợp lệ");
+        let l = local(ts);
+        assert_eq!((l.year(), u8::from(l.month()), l.day()), (2026, 12, 18));
+        assert_eq!((l.hour(), l.minute()), (20, 30));
+        assert!(parse_local_datetime("2026-13-01T10:00").is_none());
+        assert!(parse_local_datetime("").is_none());
     }
 
     #[test]

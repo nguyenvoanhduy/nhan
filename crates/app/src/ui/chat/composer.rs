@@ -1,7 +1,8 @@
 //! Ô soạn tin: Enter gửi, Shift+Enter xuống dòng (hoặc Ctrl+Enter gửi, Enter xuống dòng — theo
 //! Cài đặt › Soạn tin), thanh trả lời, báo "đang soạn" (~3 giây/lần),
 //! `@nhắc tên` trong nhóm (gõ `@` → chọn thành viên / "@Tất cả"), đính kèm ảnh/tệp (nút chọn,
-//! dán ảnh; kéo-thả ở `ChatView`) với khay xem trước, bảng sticker.
+//! dán ảnh; kéo-thả ở `ChatView`) với khay xem trước, bảng sticker, "Tạo bình chọn" (nhóm). Nhóm
+//! chỉ cho trưởng/phó nhóm gửi tin → thành viên thường thấy thông báo thay cho ô soạn tin.
 
 use dioxus::prelude::*;
 use shared::model::{Message, ThreadKind};
@@ -14,7 +15,8 @@ use crate::backend::SharedBackend;
 use crate::icons::{I, Icon};
 use crate::ui::avatar::Avatar;
 use crate::ui::format::{preview_text, sender_label};
-use crate::ui::state::{use_backend, use_ui};
+use crate::ui::group::Perms;
+use crate::ui::state::{Dialog, use_backend, use_ui};
 use crate::util::now_ms;
 
 const TYPING_EVERY_MS: i64 = 3000;
@@ -90,6 +92,14 @@ pub fn Composer(
         None => Vec::new(),
     };
     let popup_open = !suggestions.is_empty();
+    // Quyền trong nhóm (đọc lại khi nhóm đổi qua `conv_rev`).
+    let perms = group.then(|| {
+        let _ = (ui.conv_rev)();
+        Perms::load(&backend, &id)
+    });
+    let can_poll = perms.is_some_and(Perms::can_create_poll);
+    let mut dialog = ui.dialog;
+    let poll_group = id.clone();
 
     let send = {
         let (backend, id) = (backend.clone(), id.clone());
@@ -243,6 +253,15 @@ pub fn Composer(
     let for_keys = suggestions.clone();
     let active = sel().min(n_sugg.saturating_sub(1));
 
+    if perms.is_some_and(|p| !p.can_send()) {
+        return rsx! {
+            footer { class: "flex h-[60px] shrink-0 items-center justify-center gap-2 border-t border-line bg-surface px-4 text-[13.5px] text-gray-500",
+                Icon { name: I::Lock, size: 15 }
+                "Chỉ trưởng nhóm và phó nhóm được gửi tin nhắn trong nhóm này"
+            }
+        };
+    }
+
     rsx! {
         footer { class: "relative shrink-0 border-t border-line bg-surface",
             if popup_open {
@@ -296,6 +315,14 @@ pub fn Composer(
                 }
                 button { class: tool_btn, title: "Gửi hình ảnh", onclick: click(PICK_IMAGE_ID), Icon { name: I::Image } }
                 button { class: tool_btn, title: "Đính kèm file", onclick: click(PICK_FILE_ID), Icon { name: I::Paperclip } }
+                if can_poll {
+                    button {
+                        class: tool_btn,
+                        title: "Tạo bình chọn",
+                        onclick: move |_| dialog.set(Some(Dialog::CreatePoll(poll_group.clone()))),
+                        Icon { name: I::Chart }
+                    }
+                }
                 input {
                     id: PICK_IMAGE_ID,
                     r#type: "file",

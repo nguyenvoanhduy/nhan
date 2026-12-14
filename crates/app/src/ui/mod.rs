@@ -11,6 +11,10 @@
 //! - `contacts`: trang Danh bạ (bạn bè A–Z, nhóm, lời mời kết bạn).
 //! - `people`: hộp thoại "Thêm bạn", "Tạo nhóm", chọn bạn bè, xác nhận.
 //! - `settings`: trang Cài đặt (giao diện, thông báo, soạn tin, dữ liệu, tài khoản, giới thiệu).
+//! - `profile`: trang cá nhân (người khác / của mình).
+//! - `group`: quản trị nhóm (vai trò, cài đặt, duyệt thành viên, link mời) và bảng tin nhóm.
+//! - `poll`: thẻ bình chọn, chi tiết, tạo bình chọn.
+//! - `media`: ảnh qua cache, "Lưu về máy".
 
 mod avatar;
 mod chat;
@@ -18,11 +22,15 @@ mod contacts;
 mod conv_list;
 pub mod format;
 mod forward;
+mod group;
 mod info;
 mod lightbox;
 mod login;
+mod media;
 mod nav;
 mod people;
+mod poll;
+mod profile;
 mod settings;
 mod state;
 
@@ -42,8 +50,10 @@ use self::info::InfoPanel;
 use self::lightbox::Lightbox;
 use self::nav::NavRail;
 use self::people::{AddFriendDialog, CreateGroupDialog};
+use self::poll::CreatePollDialog;
+use self::profile::ProfileHost;
 use self::settings::SettingsPage;
-use self::state::{Convs, Dialog, View, use_backend, use_ui};
+use self::state::{Convs, Dialog, ToastAction, View, use_backend, use_ui};
 
 /// Áp giao diện sáng / tối: lớp `.dark` trên `<html>`. "Theo hệ thống" theo
 /// `prefers-color-scheme` và tự đổi khi hệ điều hành đổi.
@@ -109,6 +119,8 @@ pub fn MainLayout() -> Element {
         match (ui.dialog)() {
             Some(Dialog::AddFriend) => rsx! { AddFriendDialog {} },
             Some(Dialog::CreateGroup) => rsx! { CreateGroupDialog {} },
+            Some(Dialog::Profile(id)) => rsx! { ProfileHost { key: "{id}", user_id: id.clone() } },
+            Some(Dialog::CreatePoll(gid)) => rsx! { CreatePollDialog { key: "{gid}", group_id: gid.clone() } },
             None => rsx! {},
         }
         Lightbox {}
@@ -193,6 +205,7 @@ fn ConnectionBanner() -> Element {
 #[component]
 pub fn Toast() -> Element {
     let ui = use_ui();
+    let backend = try_use_context::<crate::backend::SharedBackend>();
     let Some(t) = (ui.toast)() else {
         return rsx! {};
     };
@@ -202,10 +215,27 @@ pub fn Toast() -> Element {
         (I::Check, "text-green-300")
     };
     rsx! {
-        div { class: "pointer-events-none fixed inset-x-0 bottom-8 z-[60] flex justify-center",
-            div { class: "flex items-center gap-2 rounded-lg bg-gray-900/90 px-4 py-2.5 text-sm text-white shadow-lg dark:bg-[#3a3f47]/95 dark:ring-1 dark:ring-white/10",
+        div { class: "pointer-events-none fixed inset-x-0 bottom-8 z-[80] flex justify-center",
+            div {
+                class: "flex items-center gap-2 rounded-lg bg-gray-900/90 px-4 py-2.5 text-sm text-white shadow-lg dark:bg-[#3a3f47]/95 dark:ring-1 dark:ring-white/10",
+                class: if t.action.is_some() { "pointer-events-auto" },
+                role: "status",
                 Icon { name: icon, size: 16, class: color }
                 "{t.text}"
+                if let (Some(ToastAction::Reveal(path)), Some(backend)) = (t.action.clone(), backend) {
+                    button {
+                        class: "ml-2 flex items-center gap-1 rounded-md bg-white/15 px-2 py-0.5 text-[12.5px] font-semibold hover:bg-white/25",
+                        onclick: move |_| {
+                            let mut toast = ui.toast;
+                            toast.set(None);
+                            if let Err(e) = backend.reveal_path(&path) {
+                                ui.toast(format!("Không mở được thư mục: {e}"));
+                            }
+                        },
+                        Icon { name: I::FolderOpen, size: 14 }
+                        "Mở thư mục"
+                    }
+                }
             }
         }
     }

@@ -196,7 +196,7 @@ fn ThemePreview(theme: Theme) -> Element {
 
 /// Một dòng bật/tắt.
 #[component]
-fn ToggleRow(
+pub(super) fn ToggleRow(
     title: String,
     desc: String,
     on: bool,

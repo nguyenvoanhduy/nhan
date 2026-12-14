@@ -1,12 +1,14 @@
 //! Trình xem ảnh toàn cửa sổ: nền tối, ảnh vừa khung, trước/sau giữa các ảnh của hội thoại đang
-//! tải, dải ảnh nhỏ, Esc / bấm ra ngoài để đóng, "Mở bản gốc".
+//! tải, dải ảnh nhỏ, Esc / bấm ra ngoài để đóng, "Lưu về máy", "Mở bản gốc". Ảnh hiển thị qua
+//! cache (`Backend::media_src`).
 
 use dioxus::prelude::*;
 use shared::model::{Content, Message};
 
 use super::chat::ExtLink;
 use super::format::{clock, list_time, sender_label};
-use super::state::use_ui;
+use super::media::{media_src, save_to_disk, saveable};
+use super::state::{use_backend, use_ui};
 use crate::icons::{I, Icon};
 
 #[derive(Clone, PartialEq, Debug)]
@@ -19,6 +21,8 @@ pub struct GalleryItem {
     pub caption: Option<String>,
     pub sender: String,
     pub when: String,
+    /// Tên tệp khi "Lưu về máy".
+    pub file_name: String,
 }
 
 /// Bộ ảnh đang xem và vị trí hiện tại.
@@ -64,7 +68,9 @@ fn item_of(m: &Message) -> Option<GalleryItem> {
     } else {
         format!("{day} lúc {time}")
     };
+    let file_name = saveable(m).map(|(_, n)| n).unwrap_or_default();
     Some(GalleryItem {
+        file_name,
         msg_id: m.id.clone(),
         thumb: thumb.unwrap_or_else(|| url.clone()),
         url,
@@ -77,7 +83,9 @@ fn item_of(m: &Message) -> Option<GalleryItem> {
 #[component]
 pub fn Lightbox() -> Element {
     let ui = use_ui();
+    let backend = use_backend();
     let mut gallery = ui.lightbox;
+    let _ = (ui.media_rev)();
     let Some(g) = gallery() else {
         return rsx! {};
     };
@@ -122,8 +130,20 @@ pub fn Lightbox() -> Element {
                     div { class: "truncate text-[12px] text-white/60", "{cur.when}" }
                 }
                 span { class: "rounded-full bg-white/10 px-2.5 py-0.5 text-[12.5px] tabular-nums text-white/80", "{index + 1} / {n}" }
+                if !cur.file_name.is_empty() {
+                    button {
+                        class: top_btn,
+                        title: "Lưu ảnh vào thư mục Tải về",
+                        onclick: {
+                            let (backend, url, name) = (backend.clone(), cur.url.clone(), cur.file_name.clone());
+                            move |_| save_to_disk(backend.clone(), ui, url.clone(), name.clone())
+                        },
+                        Icon { name: I::Download, size: 16 }
+                        "Lưu về máy"
+                    }
+                }
                 ExtLink { href: cur.url.clone(), class: top_btn.to_string(), title: "Mở ảnh gốc ở trình duyệt",
-                    Icon { name: I::Download, size: 16 }
+                    Icon { name: I::ExternalLink, size: 16 }
                     "Mở bản gốc"
                 }
                 button {
@@ -150,7 +170,7 @@ pub fn Lightbox() -> Element {
                 img {
                     key: "{cur.msg_id}",
                     class: "max-h-full max-w-full rounded object-contain shadow-2xl",
-                    src: "{cur.url}",
+                    src: "{media_src(&backend, &cur.url)}",
                     alt: "Hình ảnh",
                     onclick: move |e| e.stop_propagation(),
                 }
@@ -182,7 +202,7 @@ pub fn Lightbox() -> Element {
                                     g.index = i;
                                 }
                             },
-                            img { class: "h-full w-full object-cover", src: "{it.thumb}", alt: "" }
+                            img { class: "h-full w-full object-cover", src: "{media_src(&backend, &it.thumb)}", alt: "" }
                         }
                     }
                 }

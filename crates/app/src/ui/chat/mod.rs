@@ -260,23 +260,36 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
     };
     let mut searching = use_signal(|| false);
     // Nhảy tới một tin tìm được: tải dần tin cũ (tối đa `JUMP_MAX_PAGES` trang) cho tới khi thấy.
-    let jump = {
+    let jump_to = {
         let (backend, id) = (backend.clone(), id.clone());
-        move |target: Message| {
+        move |target: String| {
             let mut pages = 0;
-            while !msgs.peek().iter().any(|m| m.id == target.id)
+            while !msgs.peek().iter().any(|m| m.id == target)
                 && pages < JUMP_MAX_PAGES
                 && load_page(&backend, &id, &mut msgs, &mut has_more)
             {
                 pages += 1;
             }
-            if msgs.peek().iter().any(|m| m.id == target.id) {
-                flash_message(&target.id);
+            if msgs.peek().iter().any(|m| m.id == target) {
+                flash_message(&target);
             } else {
                 ui.toast("Tin này quá cũ — hãy cuộn lên để tải thêm rồi thử lại");
             }
         }
     };
+    let mut jump_search = jump_to.clone();
+    let jump = move |target: Message| jump_search(target.id);
+    // Bảng tin nhóm yêu cầu nhảy tới một tin ghim.
+    use_effect({
+        let mut jump_to = jump_to.clone();
+        move || {
+            let mut req = ui.jump;
+            if let Some(target) = req() {
+                req.set(None);
+                jump_to(target);
+            }
+        }
+    });
 
     let conv = convs.read().iter().find(|c| c.id == id).cloned();
     let group = kind == ThreadKind::Group;
@@ -376,6 +389,20 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
             },
 
             header { class: "flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-surface px-4",
+                // Bấm ảnh / tên: 1-1 → trang cá nhân; nhóm → panel thông tin nhóm.
+                button {
+                    class: "flex min-w-0 flex-1 items-center gap-3 text-left",
+                    title: if group { "Thông tin nhóm" } else { "Xem trang cá nhân" },
+                    onclick: {
+                        let id = id.clone();
+                        move |_| {
+                            if group {
+                                show_info.set(true);
+                            } else {
+                                ui.open_profile(&id);
+                            }
+                        }
+                    },
                 Avatar { name: title.clone(), url: avatar, group }
                 div { class: "min-w-0 flex-1",
                     div { class: "truncate text-[17px] font-semibold", "{title}" }
@@ -388,6 +415,7 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                             "{subtitle}"
                         }
                     }
+                }
                 }
                 button {
                     class: if searching() { "rounded-md bg-primary-soft p-2 text-primary" } else { header_btn },

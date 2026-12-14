@@ -85,6 +85,17 @@ pub fn NavRail() -> Element {
                         class: "flex w-full items-center gap-3 px-4 py-2.5 text-left text-[14px] text-gray-800 hover:bg-gray-100",
                         onclick: move |_| {
                             menu.set(false);
+                            if let Some(id) = backend.own_id() {
+                                ui.open_profile(&id);
+                            }
+                        },
+                        Icon { name: I::User, size: 18 }
+                        "Hồ sơ của tôi"
+                    }
+                    button {
+                        class: "flex w-full items-center gap-3 px-4 py-2.5 text-left text-[14px] text-gray-800 hover:bg-gray-100",
+                        onclick: move |_| {
+                            menu.set(false);
                             view.set(View::Settings);
                         },
                         Icon { name: I::Settings, size: 18 }

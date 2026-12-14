@@ -1,9 +1,11 @@
 //! Dữ liệu giả (tiếng Việt) cho MockBackend: ~12 hội thoại với đủ loại nội dung.
 
 use shared::Timestamp;
+use std::collections::HashMap;
+
 use shared::model::{
-    Content, Conversation, FriendRequest, Group, Mention, Message, QuotePreview, Reaction,
-    SendStatus, ThreadKind, User,
+    BoardItem, Content, Conversation, FriendRequest, Gender, Group, GroupSettings, Label, Mention,
+    Message, PollDetail, PollOption, QuotePreview, Reaction, SendStatus, ThreadKind, User,
 };
 use time::Duration;
 
@@ -93,6 +95,10 @@ pub(super) struct Seed {
     pub users: Vec<User>,
     pub groups: Vec<Group>,
     pub threads: Vec<Thread>,
+    pub polls: Vec<PollDetail>,
+    pub boards: HashMap<String, Vec<BoardItem>>,
+    pub pending: HashMap<String, Vec<String>>,
+    pub links: HashMap<String, String>,
 }
 
 pub(super) fn name_of(id: &str) -> Option<String> {
@@ -353,28 +359,72 @@ pub(super) fn seed(now: Timestamp) -> Seed {
         })
         .collect();
 
-    let group = |id: &str, name: &str, members: &[&str], total: u32| Group {
+    // Vai trò của mình: trưởng nhóm "Dự án Rust", phó nhóm "Lớp K62", thành viên thường ở
+    // "CLB Cầu lông" (nhóm này khoá đổi tên, tạo ghi chú, tạo bình chọn với thành viên).
+    let group = |id: &str,
+                 name: &str,
+                 members: &[&str],
+                 total: u32,
+                 owner: &str,
+                 deputies: &[&str],
+                 settings: Option<GroupSettings>| Group {
         id: id.into(),
         name: name.into(),
         avatar_url: None,
-        creator_id: members.get(1).map(|m| (*m).to_string()),
-        admin_ids: members
-            .get(1)
-            .map(|m| vec![(*m).to_string()])
-            .unwrap_or_default(),
+        creator_id: Some(owner.into()),
+        admin_ids: deputies.iter().map(|m| (*m).to_string()).collect(),
         member_ids: members.iter().map(|m| (*m).to_string()).collect(),
         member_count: total,
-        settings: None,
+        settings,
     };
     let rust_members = [ME, "1002", "1001", "1004", "1012"];
     let family = [ME, "1009", "1010", "1011"];
     let class = [ME, "1014", "1003", "1005", "1006", "1013"];
     let badminton = [ME, "1006", "1013", "1002"];
     let groups = vec![
-        group("9001", "Nhóm Dự án Rust", &rust_members, 5),
-        group("9002", "Gia đình 🏠", &family, 4),
-        group("9003", "Lớp K62 CNTT", &class, 48),
-        group("9004", "CLB Cầu lông Q.7", &badminton, 16),
+        group(
+            "9001",
+            "Nhóm Dự án Rust",
+            &rust_members,
+            5,
+            ME,
+            &["1002"],
+            Some(GroupSettings {
+                join_approval: true,
+                new_members_see_history: true,
+                sign_admin_msg: true,
+                ..GroupSettings::default()
+            }),
+        ),
+        group("9002", "Gia đình 🏠", &family, 4, "1010", &[], None),
+        group(
+            "9003",
+            "Lớp K62 CNTT",
+            &class,
+            48,
+            "1014",
+            &[ME, "1003"],
+            Some(GroupSettings {
+                join_approval: true,
+                admin_only_pin: true,
+                ..GroupSettings::default()
+            }),
+        ),
+        group(
+            "9004",
+            "CLB Cầu lông Q.7",
+            &badminton,
+            16,
+            "1006",
+            &["1013"],
+            Some(GroupSettings {
+                lock_rename: true,
+                admin_only_pin: true,
+                lock_create_note: true,
+                lock_create_poll: true,
+                ..GroupSettings::default()
+            }),
+        ),
     ];
 
     let mut threads = Vec::new();
@@ -383,6 +433,16 @@ pub(super) fn seed(now: Timestamp) -> Seed {
     // ---- Nhóm Dự án Rust: đủ loại nội dung
     let mut b = B::new(now, "9001", ThreadKind::Group);
     b.filler(&rust_members, 3 * day, 45, 23, &DEV_LINES);
+    // Tin cũ được ghim (nhảy tới phải tải thêm trang).
+    let old_pin = b.msgs[7].clone();
+    b.at(
+        ME,
+        2 * day + 30,
+        Content::Poll {
+            poll_id: 503,
+            question: "Đặt tên cho bản phát hành 0.1?".into(),
+        },
+    );
     b.text(
         "1002",
         95,
@@ -460,11 +520,27 @@ pub(super) fn seed(now: Timestamp) -> Seed {
         },
     );
     b.at(
+        "1001",
+        35,
+        Content::Poll {
+            poll_id: 502,
+            question: "Trưa nay cả team ăn gì?".into(),
+        },
+    );
+    b.at(
         "1002",
         25,
-        Content::Unsupported {
-            kind: "poll".into(),
-            summary: "Trần Bảo đã tạo bình chọn “Họp vào thứ mấy?”".into(),
+        Content::Poll {
+            poll_id: 501,
+            question: "Họp sprint 13 vào thứ mấy?".into(),
+        },
+    );
+    b.at(
+        "1001",
+        8,
+        Content::Reminder {
+            title: "Họp online sprint review".into(),
+            at: Some(at_local(now, 0, 20, 0)),
         },
     );
     b.text("1012", 12, "Cảm ơn bạn nhiều 🙏").quote = Some(ok);
@@ -475,6 +551,7 @@ pub(super) fn seed(now: Timestamp) -> Seed {
         pos: 0,
         len: 7,
     }];
+    let meeting_pin = b.msgs.last().expect("có tin").clone();
     threads.push(b.finish(conv(
         "9001",
         ThreadKind::Group,
@@ -488,8 +565,29 @@ pub(super) fn seed(now: Timestamp) -> Seed {
     let mut b = B::new(now, "1001", ThreadKind::User);
     b.filler(&[ME, "1001"], 5 * day, 90, 70, &CHAT_LINES);
     b.text(ME, 40, "Cuối tuần này bạn có rảnh không?");
+    b.text("1001", 31, "Bạn mình nè, đang tìm người đánh cầu lông cùng");
+    b.at(
+        "1001",
+        30,
+        Content::Contact {
+            user_id: STRANGER_ID.into(),
+            name: "Lâm Khánh Linh".into(),
+            avatar_url: None,
+            phone: Some(PHONE_STRANGER.into()),
+        },
+    );
     b.text("1001", 3, "Cuối tuần này đi cà phê không?");
     b.text("1001", 2, "Mình biết một quán mới mở ở Quận 3 ☕");
+    b.at(
+        "1001",
+        1,
+        Content::Location {
+            lat: 10.779_783,
+            lng: 106.686_404,
+            title: Some("Cà phê Góc Phố".into()),
+            address: Some("25 Trần Quốc Thảo, Phường Võ Thị Sáu, Quận 3, TP. Hồ Chí Minh".into()),
+        },
+    );
     threads.push(b.finish(conv("1001", ThreadKind::User, "Minh Anh", 2, true, false)));
 
     // ---- Trần Bảo: tin của mình đang gửi / lỗi
@@ -508,6 +606,14 @@ pub(super) fn seed(now: Timestamp) -> Seed {
     b.image("1010", 150, 2, Some("Vườn rau nhà mình năm nay tốt lắm"));
     b.image("1010", 149, 1, None);
     b.text("1009", 100, "Nam ơi nhớ mua bánh cho bà nhé");
+    b.at(
+        "1011",
+        90,
+        Content::Reminder {
+            title: "Sinh nhật bà nội 🎂".into(),
+            at: Some(at_local(now, 3, 18, 0)),
+        },
+    );
     b.text("1011", 80, "Mẹ ơi con mua rồi");
     b.text("1009", 75, "Tốt quá ❤️");
     threads.push(b.finish(conv(
@@ -524,6 +630,17 @@ pub(super) fn seed(now: Timestamp) -> Seed {
     b.text(ME, 160, "Hà ơi gửi mình ảnh hôm đi Đà Lạt với");
     b.text("1003", 130, "Đây nè");
     b.image("1003", 129, 1, None);
+    b.text(ME, 100, "Gửi mình liên hệ của anh Đăng với");
+    b.at(
+        "1003",
+        98,
+        Content::Contact {
+            user_id: "1006".into(),
+            name: "Vũ Hải Đăng".into(),
+            avatar_url: None,
+            phone: Some("0912 345 006".into()),
+        },
+    );
     threads.push(b.finish(conv("1003", ThreadKind::User, "Lê Thu Hà", 1, false, false)));
 
     // ---- Phạm Quốc Huy: sticker hôm qua
@@ -633,6 +750,7 @@ pub(super) fn seed(now: Timestamp) -> Seed {
     // ---- CLB Cầu lông: tin cuối bị thu hồi
     let mut b = B::new(now, "9004", ThreadKind::Group);
     b.text("1006", 6 * day + 60, "Thứ 7 này sân số 3 nha mọi người");
+    let court_pin = b.msgs.last().expect("có tin").clone();
     b.text("1013", 6 * day + 50, "Ok anh");
     b.text("1002", 6 * day + 40, "Mình đến trễ 15 phút")
         .recalled = true;
@@ -671,11 +789,307 @@ pub(super) fn seed(now: Timestamp) -> Seed {
         false,
     )));
 
+    let pin = |m: &Message| BoardItem::PinnedMessage {
+        message_id: m.id.clone(),
+        sender_id: m.sender_id.clone(),
+        preview: preview_text(&m.content),
+    };
+    let note = |id: &str, title: &str, creator: &str, mins_ago: i64| BoardItem::Note {
+        id: id.into(),
+        title: title.into(),
+        creator_id: Some(creator.into()),
+        created_at: Some(now - Duration::minutes(mins_ago)),
+    };
+    let board_poll = |id: u64, q: &str| BoardItem::Poll {
+        poll_id: id,
+        question: q.into(),
+    };
+    let boards = HashMap::from([
+        (
+            "9001".to_string(),
+            vec![
+                pin(&meeting_pin),
+                board_poll(501, "Họp sprint 13 vào thứ mấy?"),
+                board_poll(502, "Trưa nay cả team ăn gì?"),
+                note(
+                    "n1",
+                    "Quy ước nhánh: feat/… cho tính năng, fix/… cho sửa lỗi. Mỗi PR cần ít nhất 1 người duyệt.",
+                    "1002",
+                    day + 300,
+                ),
+                board_poll(503, "Đặt tên cho bản phát hành 0.1?"),
+                pin(&old_pin),
+            ],
+        ),
+        (
+            "9003".to_string(),
+            vec![note(
+                "n2",
+                "Họp lớp 20/12 tại nhà hàng Sen — đóng 300.000đ/người trước ngày 15/12",
+                "1014",
+                2 * day + 210,
+            )],
+        ),
+        (
+            "9004".to_string(),
+            vec![
+                pin(&court_pin),
+                note(
+                    "n3",
+                    "Lịch cố định: thứ 7 hằng tuần, 7h–9h sáng, sân số 3. Quỹ nhóm 100.000đ/tháng.",
+                    "1006",
+                    10 * day,
+                ),
+            ],
+        ),
+    ]);
+    let pending = HashMap::from([
+        ("9001".to_string(), vec!["3001".into(), "2002".into()]),
+        ("9003".to_string(), vec!["2003".into()]),
+    ]);
+    let links = HashMap::from([
+        ("9001".to_string(), "https://zalo.me/g/mockrust01".into()),
+        ("9004".to_string(), "https://zalo.me/g/mockcaulong7".into()),
+    ]);
+
     Seed {
         users,
         groups,
         threads,
+        polls: polls(now),
+        boards,
+        pending,
+        links,
     }
+}
+
+/// Mốc giờ địa phương `hour:minute` của ngày (hôm nay + `days`).
+fn at_local(now: Timestamp, days: i64, hour: u8, minute: u8) -> Timestamp {
+    let t = crate::util::local(now + Duration::days(days));
+    let clock = time::Time::from_hms(hour, minute, 0).unwrap_or(time::Time::MIDNIGHT);
+    t.replace_time(clock).to_offset(time::UtcOffset::UTC)
+}
+
+/// Bình chọn trong "Nhóm Dự án Rust": nhiều lựa chọn (mình đã chọn), ẩn danh, đã khoá.
+/// `voter_ids` luôn đầy đủ ở đây; `MockBackend::poll` giấu đi nếu ẩn danh.
+fn polls(now: Timestamp) -> Vec<PollDetail> {
+    let opt = |id: u64, text: &str, voters: &[&str]| PollOption {
+        id,
+        text: text.into(),
+        votes: voters.len() as u32,
+        voted: voters.contains(&ME),
+        voter_ids: voters.iter().map(|v| (*v).to_string()).collect(),
+    };
+    let mut v = vec![
+        PollDetail {
+            id: 501,
+            group_id: "9001".into(),
+            question: "Họp sprint 13 vào thứ mấy?".into(),
+            options: vec![
+                opt(1, "Thứ Hai, 20:00", &[ME, "1001", "1004"]),
+                opt(2, "Thứ Tư, 20:00", &["1002", "1012"]),
+                opt(3, "Thứ Sáu, 21:00", &["1001"]),
+            ],
+            creator_id: Some("1002".into()),
+            multi_choice: true,
+            allow_add_option: true,
+            anonymous: false,
+            closed: false,
+            expires_at: Some(at_local(now, 2, 23, 0)),
+            total_voters: 0,
+        },
+        PollDetail {
+            id: 502,
+            group_id: "9001".into(),
+            question: "Trưa nay cả team ăn gì?".into(),
+            options: vec![
+                opt(1, "Cơm tấm", &["1002", "1004", "1012"]),
+                opt(2, "Bún bò Huế", &["1001"]),
+                opt(3, "Phở", &[]),
+            ],
+            creator_id: Some("1001".into()),
+            multi_choice: false,
+            allow_add_option: false,
+            anonymous: true,
+            closed: false,
+            expires_at: None,
+            total_voters: 0,
+        },
+        PollDetail {
+            id: 503,
+            group_id: "9001".into(),
+            question: "Đặt tên cho bản phát hành 0.1?".into(),
+            options: vec![
+                opt(1, "Bình Minh", &[ME, "1002", "1004"]),
+                opt(2, "Sông Hàn", &["1001", "1012"]),
+            ],
+            creator_id: Some(ME.into()),
+            multi_choice: false,
+            allow_add_option: false,
+            anonymous: false,
+            closed: true,
+            expires_at: Some(now - Duration::days(1)),
+            total_voters: 0,
+        },
+    ];
+    for p in &mut v {
+        p.total_voters = total_voters(p);
+    }
+    v
+}
+
+/// Số người đã bình chọn (không trùng).
+pub(super) fn total_voters(p: &PollDetail) -> u32 {
+    let mut all: Vec<&String> = p.options.iter().flat_map(|o| &o.voter_ids).collect();
+    all.sort();
+    all.dedup();
+    all.len() as u32
+}
+
+/// Thẻ phân loại hội thoại.
+pub(super) fn labels() -> Vec<Label> {
+    let label = |id: i64, text: &str, color: &str, emoji: &str, threads: &[&str]| Label {
+        id,
+        text: text.into(),
+        color: color.into(),
+        emoji: Some(emoji.into()),
+        thread_ids: threads.iter().map(|t| (*t).to_string()).collect(),
+    };
+    vec![
+        label(1, "Công việc", "#2e90fa", "💼", &["9001", "1002", "1007"]),
+        label(2, "Gia đình", "#12b76a", "🏠", &["9002"]),
+        label(3, "Bạn thân", "#ee46bc", "💖", &["1001", "1003"]),
+    ]
+}
+
+/// Phần trang cá nhân mà MockBackend tự giữ (tên gốc nằm ở `PEOPLE`/`STRANGERS`).
+#[derive(Clone, Debug, Default)]
+pub(super) struct ProfileExtra {
+    pub alias: Option<String>,
+    pub gender: Gender,
+    pub dob: Option<String>,
+    pub bio: Option<String>,
+    pub cover: Option<usize>,
+    /// Hoạt động lần cuối: số phút trước.
+    pub last_online_mins: Option<i64>,
+    pub blocked: bool,
+}
+
+/// Trang cá nhân giả theo id (tên gợi nhớ, giới tính, ngày sinh, giới thiệu...).
+pub(super) fn profile_extras() -> HashMap<String, ProfileExtra> {
+    use Gender::{Female as F, Male as M};
+    /// (id, giới tính, ngày sinh, giới thiệu, phút từ lần hoạt động cuối).
+    type Row = (
+        &'static str,
+        Gender,
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<i64>,
+    );
+    let rows: [Row; 18] = [
+        (
+            "1001",
+            F,
+            Some("1999-03-08"),
+            Some("Cà phê sáng, code chiều, cầu lông tối ☕🏸"),
+            Some(2),
+        ),
+        (
+            "1002",
+            M,
+            Some("1997-11-20"),
+            Some("Rustacean 🦀"),
+            Some(14),
+        ),
+        (
+            "1003",
+            F,
+            None,
+            Some("Thích đi Đà Lạt và chụp ảnh phim"),
+            Some(60),
+        ),
+        ("1004", M, Some("1996-07-01"), None, Some(3 * 60)),
+        (
+            "1005",
+            F,
+            Some("1994-01-15"),
+            Some("Quản lý dự án — gọi trước khi họp nhé"),
+            Some(26 * 60),
+        ),
+        (
+            "1006",
+            M,
+            Some("1995-09-09"),
+            Some("Đánh cầu thứ 7 hằng tuần"),
+            Some(5),
+        ),
+        ("1007", F, None, None, Some(3 * 24 * 60)),
+        ("1008", F, Some("2000-12-02"), Some("🎂 02/12"), Some(40)),
+        ("1009", F, None, None, Some(90)),
+        ("1010", M, None, None, Some(8 * 60)),
+        ("1011", F, None, Some("Yêu bếp, yêu nhà"), Some(30)),
+        (
+            "1012",
+            M,
+            Some("1998-04-30"),
+            Some("Backend dev · Sài Gòn"),
+            Some(1),
+        ),
+        ("1013", F, None, None, Some(9 * 24 * 60)),
+        (
+            "1014",
+            M,
+            Some("1997-02-14"),
+            Some("Lớp trưởng K62 CNTT"),
+            Some(20),
+        ),
+        ("2001", F, None, Some("Học tiếng Anh mỗi tối"), Some(15)),
+        ("2002", M, None, None, Some(4 * 60)),
+        ("2003", M, None, None, None),
+        (
+            "3001",
+            F,
+            Some("2001-06-21"),
+            Some("Tìm bạn đánh cầu lông quận 7 🏸"),
+            Some(45),
+        ),
+    ];
+    let mut map: HashMap<String, ProfileExtra> = rows
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, gender, dob, bio, last))| {
+            (
+                id.to_string(),
+                ProfileExtra {
+                    alias: None,
+                    gender,
+                    dob: dob.map(Into::into),
+                    bio: bio.map(Into::into),
+                    cover: (i % 3 != 2).then_some(i),
+                    last_online_mins: last,
+                    blocked: false,
+                },
+            )
+        })
+        .collect();
+    // Một tên gợi nhớ có sẵn và một người đã bị chặn.
+    if let Some(p) = map.get_mut("1012") {
+        p.alias = Some("Khang (team Rust)".into());
+    }
+    if let Some(p) = map.get_mut("1013") {
+        p.blocked = true;
+    }
+    map.insert(
+        ME.into(),
+        ProfileExtra {
+            gender: M,
+            dob: Some("1998-05-12".into()),
+            bio: Some("Thích code Rust và đánh cầu lông 🏸".into()),
+            cover: Some(3),
+            ..ProfileExtra::default()
+        },
+    );
+    map
 }
 
 /// Câu trả lời tự động của "người kia".

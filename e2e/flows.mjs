@@ -1,7 +1,9 @@
 // Chụp các màn chính của bản web + MockBackend để kiểm tra bằng mắt.
 // Dùng: node flows.mjs [url] [tiền-tố] [phần]   (ảnh ở screenshots/<tiền-tố>-*.png)
 // [phần]: "core" (đăng nhập, chat, phase 4) | "media" (phase 5: ảnh/tệp/sticker/xem ảnh)
-//         | "phase6" (danh bạ, nhóm, tìm trong hội thoại, cài đặt, giao diện tối) | bỏ trống = tất cả.
+//         | "phase6" (danh bạ, nhóm, tìm trong hội thoại, cài đặt, giao diện tối)
+//         | "phase65" (bình chọn, danh thiếp, vị trí, nhắc hẹn, trang cá nhân, quản trị nhóm theo vai
+//           trò, bảng tin, thẻ phân loại, lưu về máy, giao diện tối) | bỏ trống = tất cả.
 // Cờ dev của MockBackend nằm trong hash URL: #logged-in, #qr-wait, #qr-scanned, #qr-expired,
 // #qr-declined, #qr-error, #kicked, #offline (xem crates/app/src/backend/mock.rs).
 import { chromium } from "@playwright/test";
@@ -435,7 +437,8 @@ async function phase6Flow() {
   await wait(p, 900);
   const member = p.locator("aside .group\\/member", { hasText: "Lê Thu Hà" });
   await member.hover();
-  await member.locator("[title='Xoá khỏi nhóm']").click();
+  await member.locator("[title='Thao tác với thành viên']").click();
+  await p.getByRole("menuitem", { name: "Xoá khỏi nhóm" }).click();
   await wait(p, 200);
   await shot(p, "group-remove-confirm");
   await p.getByRole("dialog").getByRole("button", { name: "Xoá khỏi nhóm" }).click();
@@ -503,12 +506,329 @@ async function phase6Flow() {
   await shot(p, "dark-reload");
 }
 
+
+// --- Phase 6.5: bình chọn, thẻ đặc biệt, trang cá nhân, quản trị nhóm, bảng tin, phân loại, lưu tệp
+async function phase65Flow() {
+  const p = await open("#logged-in");
+  await wait(p, 1500);
+  const info = p.locator("aside").filter({ hasText: /Thông tin (nhóm|hội thoại)/ });
+  const dialog = p.getByRole("dialog");
+  const convItem = (name) => p.locator("aside .group").filter({ hasText: name }).first();
+  const member = (name) => info.locator(".group\\/member", { hasText: name });
+  const pngBytes = async (hue) =>
+    Buffer.from(
+      await p.evaluate((hue) => {
+        const c = document.createElement("canvas");
+        c.width = c.height = 256;
+        const g = c.getContext("2d");
+        g.fillStyle = `hsl(${hue},70%,60%)`;
+        g.fillRect(0, 0, 256, 256);
+        g.fillStyle = "#fff";
+        g.beginPath();
+        g.arc(128, 100, 52, 0, Math.PI * 2);
+        g.fill();
+        g.fillRect(48, 170, 160, 90);
+        return c.toDataURL("image/png").split(",")[1];
+      }, hue),
+      "base64",
+    );
+
+  // Thẻ phân loại: chip lọc, chấm màu, menu "Phân loại".
+  await shot(p, "labels-chips");
+  await p.locator("[data-label='1']").click();
+  await wait(p, 300);
+  await shot(p, "labels-filter");
+  await p.getByRole("tab", { name: "Tất cả" }).click();
+  await convItem("Phạm Quốc Huy").click({ button: "right" });
+  await wait(p, 200);
+  await p.getByRole("button", { name: "Phân loại" }).click();
+  await wait(p, 200);
+  await shot(p, "labels-menu");
+  await p.getByRole("menuitemradio", { name: "Công việc" }).click();
+  await wait(p, 600);
+  await p.locator("[data-label='1']").click();
+  await wait(p, 300);
+  await shot(p, "labels-assigned");
+  await p.getByRole("tab", { name: "Tất cả" }).click();
+
+  // Nhóm mình là trưởng nhóm: bình chọn, nhắc hẹn, bảng tin, thành viên, quản lý nhóm.
+  await convItem("Nhóm Dự án Rust").click();
+  await wait(p, 1200);
+  await shot(p, "rust-chat");
+  const poll501 = p.locator("#msg-scroll [data-poll='501']");
+  await poll501.scrollIntoViewIfNeeded();
+  await wait(p, 200);
+  await shot(p, "poll-card");
+  await poll501.getByRole("button", { name: /Thứ Tư/ }).click();
+  await wait(p, 700);
+  await shot(p, "poll-voted");
+  await poll501.getByRole("button", { name: "Xem chi tiết" }).click();
+  await wait(p, 300);
+  await shot(p, "poll-detail");
+  await dialog.locator("[title='Đóng']").click();
+  const poll502 = p.locator("#msg-scroll [data-poll='502']");
+  await poll502.getByRole("button", { name: /Cơm tấm/ }).click();
+  await wait(p, 700);
+  await poll502.getByRole("button", { name: "Xem chi tiết" }).click();
+  await wait(p, 300);
+  await shot(p, "poll-anon-detail");
+  await dialog.locator("[title='Đóng']").click();
+
+  // Thành viên: menu theo vai trò (trưởng nhóm → phó nhóm / thành viên thường).
+  await info.evaluate((el) => (el.scrollTop = 0));
+  await shot(p, "group-owner-info");
+  const deputy = member("Trần Bảo");
+  await deputy.scrollIntoViewIfNeeded();
+  await deputy.hover();
+  await deputy.locator("[title='Thao tác với thành viên']").click();
+  await wait(p, 200);
+  await shot(p, "member-menu-owner-deputy");
+  await p.keyboard.press("Escape");
+  await p.locator(".fixed.inset-0.z-30").first().click({ position: { x: 600, y: 300 } });
+  const plain = member("Minh Anh");
+  await plain.hover();
+  await plain.locator("[title='Thao tác với thành viên']").click();
+  await wait(p, 200);
+  await shot(p, "member-menu-owner-member");
+  await p.getByRole("menuitem", { name: "Bổ nhiệm phó nhóm" }).click();
+  await wait(p, 700);
+  await shot(p, "member-made-deputy");
+  const plain2 = member("Phạm Quốc Huy");
+  await plain2.hover();
+  await plain2.locator("[title='Thao tác với thành viên']").click();
+  await p.getByRole("menuitem", { name: "Chuyển quyền trưởng nhóm" }).click();
+  await wait(p, 200);
+  await shot(p, "transfer-confirm");
+  await dialog.getByRole("button", { name: "Huỷ" }).click();
+
+  // Quản lý nhóm: cài đặt quyền, chờ duyệt, link mời.
+  await info.getByRole("button", { name: "Quản lý nhóm" }).click();
+  await wait(p, 600);
+  await info.getByText("Cài đặt quyền").scrollIntoViewIfNeeded();
+  await shot(p, "group-manage");
+  await info.getByRole("switch", { name: "Chặn thành viên tạo bình chọn" }).click();
+  await wait(p, 600);
+  await info.getByText(/Chờ duyệt/).scrollIntoViewIfNeeded();
+  await shot(p, "group-pending");
+  await info.getByRole("button", { name: "Duyệt", exact: true }).first().click();
+  await wait(p, 900);
+  await info.locator("[data-invite-link]").scrollIntoViewIfNeeded();
+  await shot(p, "group-pending-approved");
+  await info.getByRole("button", { name: "Sao chép" }).click();
+  await wait(p, 200);
+  await shot(p, "invite-link-copied");
+
+  // Bảng tin: tạo ghi chú, xem tất cả, bấm tin ghim cũ → khung chat nhảy tới tin đó.
+  await info.evaluate((el) => (el.scrollTop = 0));
+  await info.getByRole("button", { name: "Tạo ghi chú" }).click();
+  await dialog.getByLabel("Nội dung ghi chú").fill("Demo thứ 6 tuần này: mỗi người chuẩn bị 5 phút trình bày phần mình làm.");
+  await dialog.getByText("Ghim lên đầu hội thoại").click();
+  await shot(p, "create-note");
+  await dialog.getByRole("button", { name: "Tạo ghi chú" }).click();
+  await wait(p, 900);
+  const board = info.locator("[data-board]");
+  await board.getByRole("button", { name: "Xem tất cả" }).click();
+  await wait(p, 600);
+  await shot(p, "board");
+  await board.getByRole("button", { name: /PLAN\.md/ }).click();
+  await wait(p, 900);
+  await shot(p, "board-jump");
+
+  // Tạo bình chọn từ ô soạn tin.
+  await p.locator("footer [title='Tạo bình chọn']").click();
+  await wait(p, 200);
+  await dialog.getByLabel("Chủ đề bình chọn").fill("Liên hoan cuối năm tổ chức ở đâu?");
+  await dialog.locator("[data-poll-option='0']").fill("Nhà hàng lẩu");
+  await dialog.locator("[data-poll-option='1']").fill("Quán nướng");
+  await dialog.getByRole("button", { name: "Thêm phương án" }).click();
+  await dialog.locator("[data-poll-option='2']").fill("Đặt đồ ăn về văn phòng");
+  await dialog.getByText("Cho chọn nhiều phương án").click();
+  await dialog.getByText("Đặt thời hạn").click();
+  await wait(p, 150);
+  await shot(p, "create-poll");
+  await dialog.getByRole("button", { name: "Tạo bình chọn" }).click();
+  await wait(p, 1200);
+  await shot(p, "poll-created");
+
+  // Lưu về máy: tệp trong bong bóng → thông báo "Mở thư mục".
+  const fileMsg = p.locator("#msg-scroll .group\\/file", { hasText: "BaoCao_Sprint12.pdf" });
+  await fileMsg.scrollIntoViewIfNeeded();
+  await fileMsg.locator("[title='Lưu về máy']").click();
+  await wait(p, 800);
+  await shot(p, "save-toast");
+  await p.getByRole("button", { name: "Mở thư mục" }).click();
+  const revealed = await p.evaluate(() => window.__nhanRevealed);
+  if (!revealed || !revealed.endsWith("BaoCao_Sprint12.pdf")) errors.push(`phase65: reveal_path sai: ${revealed}`);
+  // Lưu ảnh từ trình xem ảnh (tên trùng lần 2 → hậu tố).
+  const img = p.locator("#msg-scroll [title='Xem ảnh']").first();
+  await img.scrollIntoViewIfNeeded();
+  await img.click();
+  await wait(p, 300);
+  await p.locator("[title='Lưu ảnh vào thư mục Tải về']").click();
+  await wait(p, 800);
+  await shot(p, "lightbox-save");
+  await p.keyboard.press("Escape");
+
+  // Giải tán nhóm: phải gõ đúng tên.
+  await info.getByText("Giải tán nhóm", { exact: true }).scrollIntoViewIfNeeded();
+  await info.getByText("Giải tán nhóm", { exact: true }).click();
+  await dialog.getByLabel("Tên nhóm cần giải tán").fill("Nhóm Dự án");
+  await shot(p, "disperse-confirm");
+  await dialog.getByRole("button", { name: "Huỷ" }).click();
+
+  // Nhóm mình là phó nhóm: chỉ xoá được thành viên thường.
+  await convItem("Lớp K62 CNTT").click();
+  await wait(p, 900);
+  await shot(p, "group-deputy-info");
+  const k62 = member("Đỗ Ngọc Lan");
+  await k62.scrollIntoViewIfNeeded();
+  await k62.hover();
+  await k62.locator("[title='Thao tác với thành viên']").click();
+  await wait(p, 200);
+  await shot(p, "member-menu-deputy");
+  await p.locator(".fixed.inset-0.z-30").first().click({ position: { x: 600, y: 300 } });
+  const owner = member("Đinh Công Minh");
+  await owner.hover();
+  if (await owner.locator("[title='Thao tác với thành viên']").count()) errors.push("phase65: phó nhóm thấy menu với trưởng nhóm");
+
+  // Nhóm mình là thành viên thường (khoá đổi tên, ghi chú, bình chọn): không có thao tác quản trị.
+  await convItem("CLB Cầu lông Q.7").click();
+  await wait(p, 900);
+  await shot(p, "group-member-info");
+  if (await info.locator("[title='Đổi tên nhóm']").count()) errors.push("phase65: thành viên thường thấy nút đổi tên");
+  if (await info.getByRole("button", { name: "Quản lý nhóm" }).count()) errors.push("phase65: thành viên thường thấy Quản lý nhóm");
+  if (await p.locator("footer [title='Tạo bình chọn']").count()) errors.push("phase65: thành viên thường thấy Tạo bình chọn");
+  const m = member("Hồ Mỹ Linh");
+  await m.hover();
+  if (await m.locator("[title='Thao tác với thành viên']").count()) errors.push("phase65: thành viên thường thấy menu thành viên");
+
+  // Nhắc hẹn (Gia đình).
+  await convItem("Gia đình").click();
+  await wait(p, 900);
+  await p.locator("[data-reminder]").first().scrollIntoViewIfNeeded();
+  await shot(p, "reminder");
+
+  // Danh thiếp + vị trí (Minh Anh) → trang cá nhân người lạ / bạn bè, tên gợi nhớ.
+  await convItem("Minh Anh").click();
+  await wait(p, 900);
+  await p.locator("[data-contact]").scrollIntoViewIfNeeded();
+  await shot(p, "contact-location");
+  await p.locator("[data-contact]").getByRole("button", { name: "Xem hồ sơ" }).click();
+  await wait(p, 700);
+  await shot(p, "profile-stranger");
+  await dialog.getByRole("button", { name: "Kết bạn" }).click();
+  await wait(p, 200);
+  await dialog.getByRole("button", { name: "Gửi lời mời" }).click();
+  await wait(p, 1000);
+  await shot(p, "profile-request-sent");
+  await dialog.locator("[title='Đóng']").click();
+  await p.locator("main header [title='Xem trang cá nhân']").click();
+  await wait(p, 700);
+  await shot(p, "profile-friend");
+  await dialog.locator("[title='Đặt tên gợi nhớ']").click();
+  await dialog.getByLabel("Tên gợi nhớ").fill("Minh Anh (cà phê)");
+  await shot(p, "profile-alias-edit");
+  await dialog.getByLabel("Tên gợi nhớ").press("Enter");
+  await wait(p, 1000);
+  await shot(p, "profile-alias-saved");
+  await dialog.getByRole("button", { name: "Huỷ kết bạn" }).click();
+  await wait(p, 200);
+  await shot(p, "profile-unfriend-confirm");
+  await dialog.last().getByRole("button", { name: "Huỷ", exact: true }).click();
+  await dialog.locator("[title='Đóng']").first().click();
+  // Người đã bị chặn.
+  await convItem("Hồ Mỹ Linh").click();
+  await wait(p, 600);
+  await p.locator("main header [title='Xem trang cá nhân']").click();
+  await wait(p, 700);
+  await shot(p, "profile-blocked");
+  await dialog.locator("[title='Đóng']").click();
+
+  // Hồ sơ của tôi: xem, sửa, đổi ảnh đại diện.
+  await p.locator("nav > button").first().click();
+  await p.getByRole("button", { name: "Hồ sơ của tôi" }).click();
+  await wait(p, 700);
+  await shot(p, "my-profile");
+  await p.locator("#my-avatar-input").setInputFiles([
+    { name: "anh-dai-dien.png", mimeType: "image/png", buffer: await pngBytes(205) },
+  ]);
+  await wait(p, 1200);
+  await shot(p, "my-profile-avatar");
+  await dialog.getByRole("button", { name: "Cập nhật" }).click();
+  await wait(p, 200);
+  await shot(p, "my-profile-edit");
+  await dialog.getByRole("button", { name: "Huỷ" }).click();
+  await dialog.locator("[title='Đóng']").click();
+
+  // Giao diện tối.
+  await p.locator("nav [title='Cài đặt']").click();
+  await wait(p, 300);
+  await p.getByRole("radio", { name: /Tối/ }).click();
+  await p.locator("nav [title='Tin nhắn']").click();
+  await wait(p, 300);
+  await convItem("Nhóm Dự án Rust").click();
+  await wait(p, 900);
+  await p.locator("#msg-scroll [data-poll='501']").scrollIntoViewIfNeeded();
+  await shot(p, "dark-polls");
+  await info.getByRole("button", { name: "Quản lý nhóm" }).click();
+  await wait(p, 600);
+  await info.getByText("Cài đặt quyền").scrollIntoViewIfNeeded();
+  await shot(p, "dark-group-manage");
+  await member("Trần Bảo").scrollIntoViewIfNeeded();
+  await member("Trần Bảo").hover();
+  await member("Trần Bảo").locator("[title='Thao tác với thành viên']").click();
+  await shot(p, "dark-member-menu");
+  await p.locator(".fixed.inset-0.z-30").first().click({ position: { x: 600, y: 300 } });
+  await p.locator("#msg-scroll [data-poll='503']").scrollIntoViewIfNeeded();
+  await p.locator("#msg-scroll [data-poll='503']").getByRole("button", { name: "Xem chi tiết" }).click();
+  await wait(p, 300);
+  await shot(p, "dark-poll-closed-detail");
+  await dialog.locator("[title='Đóng']").click();
+  await p.locator("footer [title='Tạo bình chọn']").click();
+  await dialog.getByLabel("Chủ đề bình chọn").fill("Ai đi team building?");
+  await shot(p, "dark-create-poll");
+  await dialog.getByRole("button", { name: "Huỷ" }).click();
+  await convItem("Minh Anh").click();
+  await wait(p, 900);
+  await p.locator("[data-contact]").scrollIntoViewIfNeeded();
+  await shot(p, "dark-cards");
+  await p.locator("[data-contact]").getByRole("button", { name: "Xem hồ sơ" }).click();
+  await wait(p, 700);
+  await shot(p, "dark-profile");
+  await dialog.locator("[title='Đóng']").click();
+  await convItem("Gia đình").click({ button: "right" });
+  await p.getByRole("button", { name: "Phân loại" }).click();
+  await wait(p, 200);
+  await shot(p, "dark-labels-menu");
+  await p.keyboard.press("Escape");
+  await p.locator(".fixed.inset-0.z-40").first().click({ position: { x: 600, y: 300 } });
+  await convItem("Gia đình").click();
+  await wait(p, 900);
+  await p.locator("[data-reminder]").first().scrollIntoViewIfNeeded();
+  await shot(p, "dark-reminder");
+  const famFile = p.locator("#msg-scroll [title='Xem ảnh']").first();
+  await famFile.click();
+  await p.locator("[title='Lưu ảnh vào thư mục Tải về']").click();
+  await wait(p, 800);
+  await shot(p, "dark-lightbox-save");
+  await p.keyboard.press("Escape");
+  await p.locator("nav > button").first().click();
+  await p.getByRole("button", { name: "Hồ sơ của tôi" }).click();
+  await wait(p, 700);
+  await dialog.getByRole("button", { name: "Cập nhật" }).click();
+  await shot(p, "dark-my-profile-edit");
+}
+
 if (part === "all" || part === "media") {
   await mediaFlow();
 }
 
 if (part === "all" || part === "phase6") {
   await phase6Flow();
+}
+
+if (part === "all" || part === "phase65") {
+  await phase65Flow();
 }
 
 console.log(errors.length ? `Lỗi console:\n${errors.join("\n")}` : "Không có lỗi console");

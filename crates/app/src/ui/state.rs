@@ -33,10 +33,14 @@ pub enum View {
 }
 
 /// Hộp thoại dùng chung (mở từ nhiều nơi).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Dialog {
     AddFriend,
     CreateGroup,
+    /// Trang cá nhân của một người (id của mình → "Hồ sơ của tôi").
+    Profile(String),
+    /// Tạo bình chọn trong nhóm (id nhóm).
+    CreatePoll(String),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -76,6 +80,14 @@ pub struct Ui {
     pub settings: Signal<Settings>,
     /// Lời mời kết bạn đã "Bỏ qua" (chỉ ẩn trên máy, theo id người gửi).
     pub hidden_requests: Signal<HashSet<String>>,
+    /// Tăng mỗi khi có ảnh/video vừa vào cache (`AppEvent::MediaCached`) → vẽ lại bằng bản cục bộ.
+    pub media_rev: Signal<u64>,
+    /// Tăng khi thông tin / quyền / bảng tin của một nhóm đổi (`AppEvent::GroupChanged`).
+    pub group_rev: Signal<u64>,
+    /// Phiên bản của từng bình chọn (`AppEvent::PollChanged`) → thẻ bình chọn tải lại.
+    pub poll_rev: Signal<HashMap<u64, u64>>,
+    /// Yêu cầu khung chat nhảy tới tin này (từ bảng tin nhóm).
+    pub jump: Signal<Option<String>>,
     seq: Signal<u64>,
     /// Scope của `App` (chủ các signal trên) — hẹn giờ chạy trong scope này.
     scope: ScopeId,
@@ -88,6 +100,15 @@ pub struct Toast {
     pub text: String,
     /// `true` = lỗi (biểu tượng cảnh báo đỏ), `false` = thành công.
     pub error: bool,
+    /// Nút thao tác kèm theo (vd "Mở thư mục").
+    pub action: Option<ToastAction>,
+}
+
+/// Thao tác trên thông báo ngắn.
+#[derive(Clone, PartialEq, Debug)]
+pub enum ToastAction {
+    /// "Mở thư mục" chứa tệp vừa lưu (`Backend::reveal_path`).
+    Reveal(String),
 }
 
 /// Danh sách hội thoại đã đọc từ backend (đọc lại theo `conv_rev`).
@@ -110,6 +131,10 @@ impl Default for Ui {
             dialog: Signal::new(None),
             settings: Signal::new(Settings::default()),
             hidden_requests: Signal::new(HashSet::new()),
+            media_rev: Signal::new(0),
+            group_rev: Signal::new(0),
+            poll_rev: Signal::new(HashMap::new()),
+            jump: Signal::new(None),
             seq: Signal::new(0),
             scope: current_scope_id(),
         }
@@ -182,19 +207,35 @@ impl Ui {
 
     /// Hiện thông báo lỗi ngắn trong ~3,5 giây.
     pub fn toast(self, text: impl Into<String>) {
-        self.show_toast(text.into(), true);
+        self.show_toast(text.into(), true, None);
     }
 
     /// Hiện thông báo thành công ngắn trong ~3,5 giây.
     pub fn notice(self, text: impl Into<String>) {
-        self.show_toast(text.into(), false);
+        self.show_toast(text.into(), false, None);
     }
 
-    fn show_toast(mut self, text: String, error: bool) {
+    /// Thông báo thành công kèm một nút thao tác (hiện lâu hơn, ~6 giây).
+    pub fn notice_action(self, text: impl Into<String>, action: ToastAction) {
+        self.show_toast(text.into(), false, Some(action));
+    }
+
+    /// Mở trang cá nhân của `user_id` (của mình → "Hồ sơ của tôi").
+    pub fn open_profile(mut self, user_id: &str) {
+        self.dialog.set(Some(Dialog::Profile(user_id.to_string())));
+    }
+
+    fn show_toast(mut self, text: String, error: bool, action: Option<ToastAction>) {
         let id = self.next();
-        self.toast.set(Some(Toast { id, text, error }));
+        let ms = if action.is_some() { 6000 } else { 3500 };
+        self.toast.set(Some(Toast {
+            id,
+            text,
+            error,
+            action,
+        }));
         self.spawn_app(async move {
-            sleep(3500).await;
+            sleep(ms).await;
             let mut toast = self.toast;
             if toast.peek().as_ref().is_some_and(|t| t.id == id) {
                 toast.set(None);
@@ -210,6 +251,8 @@ impl Ui {
         self.dialog.set(None);
         self.view.set(View::Chat);
         self.hidden_requests.write().clear();
+        self.jump.set(None);
+        self.poll_rev.write().clear();
         self.typing.write().clear();
         self.connection.set(ConnectionState::Connecting);
         self.phase.set(Phase::NeedQr);
@@ -285,13 +328,21 @@ pub async fn run_event_loop(backend: SharedBackend, ui: Ui) {
                     ui.reset_session();
                 }
             }
-            AppEvent::SyncStarted
-            | AppEvent::ReactionsChanged { .. }
-            | AppEvent::Seen { .. }
-            | AppEvent::MediaCached { .. }
-            | AppEvent::GroupChanged { .. }
-            | AppEvent::PollChanged { .. }
-            | AppEvent::LabelsChanged => {}
+            AppEvent::MediaCached { .. } => {
+                let mut rev = ui.media_rev;
+                *rev.write() += 1;
+            }
+            AppEvent::GroupChanged { .. } => {
+                let mut rev = ui.group_rev;
+                *rev.write() += 1;
+                ui.refresh_conversations();
+            }
+            AppEvent::PollChanged { poll_id } => {
+                let mut rev = ui.poll_rev;
+                *rev.write().entry(poll_id).or_default() += 1;
+            }
+            AppEvent::LabelsChanged => ui.refresh_conversations(),
+            AppEvent::SyncStarted | AppEvent::ReactionsChanged { .. } | AppEvent::Seen { .. } => {}
         }
     }
 }

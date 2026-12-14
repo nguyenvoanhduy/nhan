@@ -1,20 +1,20 @@
 //! Panel thông tin hội thoại (bên phải): ảnh đại diện, ghim, thành viên, ảnh/video, file, link.
 //! Ảnh/file/link lấy từ các tin gần nhất trên máy; mỗi mục có "Xem tất cả" để mở rộng.
-//! Nhóm: đổi tên (sửa tại chỗ), thêm / xoá thành viên, rời nhóm.
+//! Nhóm: đổi tên (sửa tại chỗ) / đổi ảnh (theo quyền), bảng tin, thành viên (vai trò, thao tác
+//! theo quyền — `group.rs`), "Quản lý nhóm" cho trưởng/phó nhóm, rời nhóm, giải tán (trưởng nhóm).
 
 use dioxus::prelude::*;
-use shared::model::{Content, Group, Message, ThreadKind};
+use shared::model::{Content, GroupRole, Message, ThreadKind};
 
 use super::avatar::Avatar;
 use super::chat::ExtLink;
 use super::format::{domain, file_ext, file_size, list_time};
+use super::group::{DisperseGroup, GroupAvatar, GroupBoard, GroupManage, GroupMembers, Perms};
 use super::lightbox::Gallery;
-use super::people::{AddMembersDialog, ConfirmDialog, sort_people};
+use super::media::media_src;
+use super::people::ConfirmDialog;
 use super::state::{use_backend, use_convs, use_ui};
 use crate::icons::{I, Icon};
-
-/// Số thành viên hiện khi thu gọn.
-const MEMBERS_COLLAPSED: usize = 6;
 
 /// Số tin gần nhất quét để lấy ảnh/file/link.
 const SCAN: usize = 300;
@@ -140,6 +140,9 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
     let media_oldest_first: Vec<Message> = media.iter().rev().cloned().collect();
     let mut lightbox = ui.lightbox;
     let members = if group { backend.group(&id) } else { None };
+    let perms = members.as_ref().map(|g| Perms::of(&backend, g));
+    // Vẽ lại ảnh khi có bản trong cache.
+    let _ = (ui.media_rev)();
 
     let mut show_info = ui.show_info;
     let toggle_pin = {
@@ -179,13 +182,43 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
                 }
             }
             div { class: "flex flex-col items-center gap-2 {section}",
-                Avatar { name: title.clone(), url: conv.as_ref().and_then(|c| c.avatar_url.clone()), size: 64, group }
-                if group {
-                    GroupName { id: id.clone(), name: title.clone() }
+                if let Some(p) = perms {
+                    GroupAvatar {
+                        group_id: id.clone(),
+                        name: title.clone(),
+                        url: conv.as_ref().and_then(|c| c.avatar_url.clone()),
+                        editable: p.can_rename(),
+                    }
+                    GroupName { id: id.clone(), name: title.clone(), editable: p.can_rename() }
+                } else if group {
+                    Avatar { name: title.clone(), url: conv.as_ref().and_then(|c| c.avatar_url.clone()), size: 64, group }
+                    div { class: "text-center text-[17px] font-semibold", "{title}" }
                 } else {
+                    button {
+                        class: "rounded-full",
+                        title: "Xem trang cá nhân",
+                        onclick: {
+                            let id = id.clone();
+                            move |_| ui.open_profile(&id)
+                        },
+                        Avatar { name: title.clone(), url: conv.as_ref().and_then(|c| c.avatar_url.clone()), size: 64 }
+                    }
                     div { class: "text-center text-[17px] font-semibold", "{title}" }
                 }
                 div { class: "mt-1 flex gap-6",
+                    if !group {
+                        button {
+                            class: "flex w-20 flex-col items-center gap-1.5 text-[12px] text-gray-700",
+                            onclick: {
+                                let id = id.clone();
+                                move |_| ui.open_profile(&id)
+                            },
+                            span { class: "flex h-9 w-9 items-center justify-center rounded-full bg-gray-100 text-gray-700 hover:bg-gray-200",
+                                Icon { name: I::User, size: 18 }
+                            }
+                            "Trang cá nhân"
+                        }
+                    }
                     button { class: "flex w-20 flex-col items-center gap-1.5 text-[12px] text-gray-700", onclick: toggle_pin,
                         span {
                             class: if pinned { "flex h-9 w-9 items-center justify-center rounded-full bg-primary-soft text-primary" } else { "flex h-9 w-9 items-center justify-center rounded-full bg-gray-100 text-gray-700 hover:bg-gray-200" },
@@ -206,7 +239,11 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
                 }
             }
             if let Some(g) = members.clone() {
-                GroupMembers { group: g }
+                GroupBoard { group: g.clone() }
+                GroupMembers { group: g.clone() }
+                if perms.is_some_and(Perms::admin) {
+                    GroupManage { key: "{g.id}", group: g }
+                }
             }
             div { class: section,
                 SectionHead { title: "Ảnh/Video", count: n_media, limit: MEDIA_COLLAPSED, expanded: all_media }
@@ -219,7 +256,7 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
                                 let tile = "relative block aspect-square overflow-hidden rounded bg-gray-200";
                                 match &m.content {
                                     Content::Video { url, thumb_url, .. } => {
-                                        let thumb = thumb_url.clone().unwrap_or_default();
+                                        let thumb = media_src(&backend, thumb_url.as_deref().unwrap_or_default());
                                         rsx! {
                                             ExtLink { key: "{m.id}", href: url.clone(), class: tile.to_string(), title: "Mở video".to_string(),
                                                 if !thumb.is_empty() {
@@ -232,7 +269,7 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
                                         }
                                     }
                                     Content::Image { url, thumb_url, .. } | Content::Gif { url, thumb_url } => {
-                                        let src = thumb_url.clone().unwrap_or(url.clone());
+                                        let src = media_src(&backend, thumb_url.as_deref().unwrap_or(url.as_str()));
                                         let gif = matches!(m.content, Content::Gif { .. });
                                         let id = m.id.clone();
                                         let pool = media_oldest_first.clone();
@@ -311,13 +348,17 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
             if members.is_some() {
                 LeaveGroup { id: id.clone(), name: title.clone() }
             }
+            if perms.is_some_and(|p| p.role == GroupRole::Owner) {
+                DisperseGroup { id: id.clone(), name: title.clone() }
+            }
         }
     }
 }
 
-/// Tên nhóm, bấm bút chì để sửa tại chỗ (Enter lưu, Esc huỷ).
+/// Tên nhóm, bấm bút chì để sửa tại chỗ (Enter lưu, Esc huỷ). Nhóm khoá đổi tên → thành viên
+/// thường không thấy bút chì.
 #[component]
-fn GroupName(id: String, name: String) -> Element {
+fn GroupName(id: String, name: String, editable: bool) -> Element {
     let backend = use_backend();
     let ui = use_ui();
     let mut editing = use_signal(|| false);
@@ -386,6 +427,11 @@ fn GroupName(id: String, name: String) -> Element {
             }
         };
     }
+    if !editable {
+        return rsx! {
+            div { class: "max-w-full truncate text-center text-[17px] font-semibold", "{name}" }
+        };
+    }
     rsx! {
         div { class: "flex max-w-full items-center gap-1 pl-7",
             span { class: "truncate text-center text-[17px] font-semibold", "{name}" }
@@ -397,138 +443,6 @@ fn GroupName(id: String, name: String) -> Element {
                     editing.set(true);
                 },
                 Icon { name: I::Pencil, size: 15 }
-            }
-        }
-    }
-}
-
-/// Danh sách thành viên nhóm: thêm thành viên, xoá thành viên (trừ chính mình, có xác nhận).
-#[component]
-fn GroupMembers(group: Group) -> Element {
-    let backend = use_backend();
-    let ui = use_ui();
-    let mut expanded = use_signal(|| false);
-    let mut adding = use_signal(|| false);
-    let mut removing = use_signal(|| None::<(String, String)>);
-    let mut busy = use_signal(|| false);
-    let own = backend.own_id();
-    // Mình đứng đầu, rồi trưởng nhóm, rồi A–Z.
-    let mut people: Vec<shared::model::User> = group
-        .member_ids
-        .iter()
-        .map(|uid| {
-            backend.user(uid).unwrap_or_else(|| shared::model::User {
-                id: uid.clone(),
-                display_name: uid.clone(),
-                avatar_url: None,
-                phone: None,
-                is_friend: false,
-            })
-        })
-        .collect();
-    sort_people(&mut people);
-    people.sort_by_key(|u| {
-        (
-            own.as_deref() != Some(u.id.as_str()),
-            !group.admin_ids.contains(&u.id),
-        )
-    });
-    let total = people.len();
-    let shown: Vec<_> = people
-        .into_iter()
-        .take(if expanded() {
-            usize::MAX
-        } else {
-            MEMBERS_COLLAPSED
-        })
-        .collect();
-
-    let confirm_remove = {
-        let (backend, gid) = (backend.clone(), group.id.clone());
-        move |_| {
-            let Some((uid, name)) = removing.peek().clone() else {
-                return;
-            };
-            busy.set(true);
-            let (backend, gid) = (backend.clone(), gid.clone());
-            spawn(async move {
-                let res = backend.remove_group_member(&gid, &uid).await;
-                busy.set(false);
-                removing.set(None);
-                match res {
-                    Ok(()) => ui.notice(format!("Đã xoá {name} khỏi nhóm")),
-                    Err(e) => ui.toast(format!("Không xoá được thành viên: {e}")),
-                }
-            });
-        }
-    };
-
-    rsx! {
-        div { class: "border-b-[6px] border-gray-100 px-4 py-3",
-            div { class: "mb-1 flex items-center justify-between",
-                div { class: "text-[14px] font-semibold text-gray-800",
-                    "Thành viên"
-                    span { class: "ml-1 font-normal text-gray-400", "({group.member_count})" }
-                }
-                if total > MEMBERS_COLLAPSED {
-                    button {
-                        class: "flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[12.5px] font-medium text-primary hover:bg-primary-soft",
-                        onclick: move |_| expanded.toggle(),
-                        if expanded() { "Thu gọn" } else { "Xem tất cả" }
-                        Icon { name: I::ChevronDown, size: 14, class: if expanded() { "rotate-180" } else { "" } }
-                    }
-                }
-            }
-            button {
-                class: "-mx-1.5 flex w-[calc(100%+12px)] items-center gap-2.5 rounded-md px-1.5 py-1.5 text-left text-[14px] font-medium text-gray-800 hover:bg-gray-100",
-                onclick: move |_| adding.set(true),
-                span { class: "flex h-8 w-8 items-center justify-center rounded-full bg-gray-100 text-gray-700",
-                    Icon { name: I::UserPlus, size: 16 }
-                }
-                "Thêm thành viên"
-            }
-            for u in shown {
-                {
-                    let me = own.as_deref() == Some(u.id.as_str());
-                    let admin = group.admin_ids.contains(&u.id);
-                    let target = (u.id.clone(), u.display_name.clone());
-                    rsx! {
-                        div { key: "{u.id}", class: "group/member -mx-1.5 flex items-center gap-2.5 rounded-md px-1.5 py-1.5 hover:bg-gray-50",
-                            Avatar { name: u.display_name.clone(), url: u.avatar_url.clone(), size: 32 }
-                            span { class: "min-w-0 flex-1 truncate text-[14px]",
-                                "{u.display_name}"
-                                if me {
-                                    span { class: "ml-1 text-gray-400", "(Bạn)" }
-                                }
-                            }
-                            if admin {
-                                span { class: "shrink-0 rounded bg-primary-soft px-1.5 text-[11px] font-medium text-primary", "Trưởng nhóm" }
-                            }
-                            if !me {
-                                button {
-                                    class: "hidden shrink-0 rounded-md p-1 text-gray-500 group-hover/member:block hover:bg-red-50 hover:text-red-600",
-                                    title: "Xoá khỏi nhóm",
-                                    onclick: move |_| removing.set(Some(target.clone())),
-                                    Icon { name: I::UserMinus, size: 16 }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if adding() {
-            AddMembersDialog { group_id: group.id.clone(), open: adding }
-        }
-        if let Some((_, name)) = removing() {
-            ConfirmDialog {
-                title: "Xoá thành viên",
-                message: format!("Xoá {name} khỏi nhóm “{}”? Người này sẽ không xem được tin nhắn mới của nhóm nữa.", group.name),
-                confirm_label: "Xoá khỏi nhóm",
-                danger: true,
-                busy: busy(),
-                on_confirm: confirm_remove,
-                on_cancel: move |_| removing.set(None),
             }
         }
     }

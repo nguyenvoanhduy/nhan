@@ -18,6 +18,13 @@
 //! số khác → không tìm thấy. Có sẵn 3 lời mời kết bạn. Nhóm tạo/sửa/rời được (kèm tin hệ thống).
 //! Cài đặt lưu ở `localStorage` (`nhan.mock.settings`).
 //!
+//! Phase 6.5: bình chọn (nhóm "Dự án Rust": một bình chọn nhiều lựa chọn, một ẩn danh, một đã
+//! khoá), danh thiếp + vị trí (Minh Anh), nhắc hẹn (Gia đình), trang cá nhân (có tên gợi nhớ, một
+//! người bị chặn), vai trò nhóm (mình là trưởng nhóm "Dự án Rust", phó nhóm "Lớp K62", thành viên
+//! thường "CLB Cầu lông" — nhóm khoá đổi tên / tạo ghi chú / bình chọn), người chờ duyệt, link
+//! mời, bảng tin, 3 thẻ phân loại. `media_src` trả lại URL và phát `MediaCached` lần đầu gặp;
+//! `save_media` trả đường dẫn giả; `reveal_path` ghi `window.__nhanRevealed` (cho e2e).
+//!
 //! Media (giống Core): tin "đang gửi" phát trước với URL rỗng, tải lên xong phát lại cùng id cục
 //! bộ với URL thật (`data:` URL dựng từ chính bytes), rồi `MessageConfirmed`. Chỉ jpg/png/webp
 //! gửi dạng ảnh; GIF và loại khác gửi dạng tệp. Tệp có tên chứa `loi` giả lập gửi lỗi. Sticker là mặt cười SVG (`stickers.rs`), tìm theo từ khoá không dấu.
@@ -25,10 +32,12 @@
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
 mod data;
+mod extra;
 mod qr;
 mod stickers;
 
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -36,11 +45,12 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::document;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use shared::model::{
-    Content, Conversation, FoundUser, FriendRequest, Group, Mention, Message, OutgoingFile,
-    QuotePreview, Reaction, SendStatus, Settings, StickerInfo, Theme, ThreadKind, User,
+    BoardItem, Content, Conversation, FoundUser, FriendRequest, Gender, Group, GroupRole,
+    GroupSettings, Label, Mention, Message, NewPoll, OutgoingFile, PollDetail, QuotePreview,
+    Reaction, SendStatus, Settings, StickerInfo, Theme, ThreadKind, User, UserProfile,
 };
 
-use self::data::{ME, ME_NAME, Thread};
+use self::data::{ME, ME_NAME, ProfileExtra, Thread};
 use super::{AppEvent, BResult, Backend, BoxFut, ConnectionState, Cursor, QrError, QrStatus};
 use crate::util::{data_url, fold, guess_mime, image_size, now, sleep};
 
@@ -77,6 +87,21 @@ struct Inner {
     qr_attempts: Cell<u32>,
     /// Hash của URL lúc khởi động (cờ dev).
     flags: RefCell<String>,
+    // ---- Phase 6.5
+    /// Chính mình (tên / ảnh đại diện sửa được).
+    me: RefCell<User>,
+    /// Người từng là bạn (đã huỷ kết bạn) — vẫn cần tên để hiển thị.
+    others: RefCell<Vec<User>>,
+    extras: RefCell<HashMap<String, ProfileExtra>>,
+    polls: RefCell<Vec<PollDetail>>,
+    boards: RefCell<HashMap<String, Vec<BoardItem>>>,
+    pending: RefCell<HashMap<String, Vec<String>>>,
+    links: RefCell<HashMap<String, String>>,
+    labels: RefCell<Vec<Label>>,
+    /// URL media đã "vào cache" (đã phát `MediaCached`).
+    cached_media: RefCell<HashSet<String>>,
+    /// Tên tệp đã "lưu về máy" (để thêm hậu tố khi trùng).
+    saved_names: RefCell<Vec<String>>,
 }
 
 impl Default for MockBackend {
@@ -88,23 +113,48 @@ impl Default for MockBackend {
 impl MockBackend {
     pub fn new() -> Self {
         let seed = data::seed(now());
-        Self {
-            inner: Rc::new(Inner {
-                users: RefCell::new(seed.users),
-                groups: RefCell::new(seed.groups),
-                threads: RefCell::new(seed.threads),
-                requests: RefCell::new(data::friend_requests(now())),
-                sent_requests: RefCell::new(Vec::new()),
-                settings: RefCell::new(Settings::default()),
-                cache_bytes: Cell::new(DB_BYTES + MEDIA_CACHE_BYTES),
-                open: RefCell::new(None),
-                senders: RefCell::new(Vec::new()),
-                logged_in: Cell::new(false),
-                seq: Cell::new(0),
-                qr_attempts: Cell::new(0),
-                flags: RefCell::new(String::new()),
+        let extras = data::profile_extras();
+        let aliased: Vec<String> = extras
+            .iter()
+            .filter(|(_, e)| e.alias.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let inner = Rc::new(Inner {
+            users: RefCell::new(seed.users),
+            groups: RefCell::new(seed.groups),
+            threads: RefCell::new(seed.threads),
+            requests: RefCell::new(data::friend_requests(now())),
+            sent_requests: RefCell::new(Vec::new()),
+            settings: RefCell::new(Settings::default()),
+            cache_bytes: Cell::new(DB_BYTES + MEDIA_CACHE_BYTES),
+            open: RefCell::new(None),
+            senders: RefCell::new(Vec::new()),
+            logged_in: Cell::new(false),
+            seq: Cell::new(0),
+            qr_attempts: Cell::new(0),
+            flags: RefCell::new(String::new()),
+            me: RefCell::new(User {
+                id: ME.into(),
+                display_name: ME_NAME.into(),
+                avatar_url: None,
+                phone: Some("0900 000 000".into()),
+                is_friend: false,
             }),
+            others: RefCell::new(Vec::new()),
+            extras: RefCell::new(extras),
+            polls: RefCell::new(seed.polls),
+            boards: RefCell::new(seed.boards),
+            pending: RefCell::new(seed.pending),
+            links: RefCell::new(seed.links),
+            labels: RefCell::new(data::labels()),
+            cached_media: RefCell::new(HashSet::new()),
+            saved_names: RefCell::new(Vec::new()),
+        });
+        // Tên gợi nhớ có sẵn → đổi tên hiển thị khắp nơi.
+        for id in aliased {
+            inner.apply_alias(&id);
         }
+        Self { inner }
     }
 }
 
@@ -143,9 +193,13 @@ impl Inner {
     }
 
     fn user(&self, id: &str) -> Option<User> {
+        if id == ME {
+            return Some(self.me.borrow().clone());
+        }
         self.users
             .borrow()
             .iter()
+            .chain(self.others.borrow().iter())
             .find(|u| u.id == id)
             .cloned()
             .or_else(|| data::stranger(id))
@@ -567,15 +621,6 @@ impl Backend for MockBackend {
     }
 
     fn user(&self, id: &str) -> Option<User> {
-        if id == ME {
-            return Some(User {
-                id: ME.into(),
-                display_name: ME_NAME.into(),
-                avatar_url: None,
-                phone: Some("0900 000 000".into()),
-                is_friend: false,
-            });
-        }
         self.inner.user(id)
     }
 
@@ -1058,7 +1103,7 @@ impl Backend for MockBackend {
                 name: title.clone(),
                 avatar_url: None,
                 creator_id: Some(ME.into()),
-                admin_ids: vec![ME.into()],
+                admin_ids: Vec::new(),
                 member_count: member_ids.len() as u32,
                 member_ids,
                 settings: None,
@@ -1121,6 +1166,17 @@ impl Backend for MockBackend {
             if user_id == ME {
                 return Err("Dùng “Rời nhóm” để tự rời khỏi nhóm".into());
             }
+            // Trưởng nhóm xoá được mọi người; phó nhóm chỉ xoá được thành viên thường.
+            let target = inner
+                .groups
+                .borrow()
+                .iter()
+                .find(|g| g.id == group_id)
+                .map(|g| g.role_of(&user_id));
+            match (inner.perms(&group_id)?.0, target) {
+                (GroupRole::Owner, _) | (GroupRole::Deputy, Some(GroupRole::Member)) => {}
+                _ => return Err("Bạn không có quyền xoá người này khỏi nhóm".into()),
+            }
             sleep(400).await;
             inner.with_group(&group_id, |g| {
                 let i = g
@@ -1149,6 +1205,10 @@ impl Backend for MockBackend {
         Box::pin(async move {
             if name.is_empty() {
                 return Err("Tên nhóm không được để trống".into());
+            }
+            let (role, s) = inner.perms(&group_id)?;
+            if role == GroupRole::Member && s.lock_rename {
+                return Err("Chỉ trưởng/phó nhóm được đổi tên nhóm".into());
             }
             sleep(300).await;
             inner.with_group(&group_id, |g| {
@@ -1188,6 +1248,9 @@ impl Backend for MockBackend {
                 return Err("Bạn không còn ở trong nhóm này".into());
             }
             inner.threads.borrow_mut().retain(|t| t.conv.id != group_id);
+            for l in inner.labels.borrow_mut().iter_mut() {
+                l.thread_ids.retain(|t| *t != group_id);
+            }
             if inner.open.borrow().as_deref() == Some(group_id.as_str()) {
                 inner.open.borrow_mut().take();
             }
@@ -1287,6 +1350,172 @@ impl Backend for MockBackend {
             Ok(ok)
         })
     }
+
+    // ------------------------------------------------------------ Phase 6.5 (xem `extra.rs`)
+
+    fn media_src(&self, url: &str) -> String {
+        self.inner.media_src(url)
+    }
+
+    fn save_media(&self, url: &str, file_name: &str) -> BoxFut<'_, BResult<String>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .save_media(url.to_string(), file_name.to_string()),
+        )
+    }
+
+    fn reveal_path(&self, path: &str) -> BResult<()> {
+        self.inner.reveal_path(path)
+    }
+
+    fn poll(&self, poll_id: u64) -> BoxFut<'_, BResult<PollDetail>> {
+        Box::pin(self.inner.clone().poll(poll_id))
+    }
+
+    fn vote_poll(&self, poll_id: u64, option_ids: Vec<u64>) -> BoxFut<'_, BResult<PollDetail>> {
+        Box::pin(self.inner.clone().vote_poll(poll_id, option_ids))
+    }
+
+    fn create_poll(&self, group_id: &str, poll: NewPoll) -> BoxFut<'_, BResult<u64>> {
+        Box::pin(self.inner.clone().create_poll(group_id.to_string(), poll))
+    }
+
+    fn lock_poll(&self, poll_id: u64) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().lock_poll(poll_id))
+    }
+
+    fn user_profile(&self, user_id: &str) -> BoxFut<'_, BResult<UserProfile>> {
+        Box::pin(self.inner.clone().user_profile(user_id.to_string()))
+    }
+
+    fn remove_friend(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().remove_friend(user_id.to_string()))
+    }
+
+    fn set_blocked(&self, user_id: &str, blocked: bool) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().set_blocked(user_id.to_string(), blocked))
+    }
+
+    fn set_alias(&self, user_id: &str, alias: Option<String>) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().set_alias(user_id.to_string(), alias))
+    }
+
+    fn update_my_profile(
+        &self,
+        name: String,
+        dob: Option<String>,
+        gender: Gender,
+        bio: Option<String>,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().update_my_profile(name, dob, gender, bio))
+    }
+
+    fn change_my_avatar(&self, image: OutgoingFile) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().change_my_avatar(image))
+    }
+
+    fn set_group_deputy(
+        &self,
+        group_id: &str,
+        user_id: &str,
+        deputy: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().set_group_deputy(
+            group_id.to_string(),
+            user_id.to_string(),
+            deputy,
+        ))
+    }
+
+    fn transfer_group_owner(&self, group_id: &str, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .transfer_group_owner(group_id.to_string(), user_id.to_string()),
+        )
+    }
+
+    fn update_group_settings(
+        &self,
+        group_id: &str,
+        settings: GroupSettings,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .update_group_settings(group_id.to_string(), settings),
+        )
+    }
+
+    fn change_group_avatar(&self, group_id: &str, image: OutgoingFile) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .change_group_avatar(group_id.to_string(), image),
+        )
+    }
+
+    fn pending_members(&self, group_id: &str) -> BoxFut<'_, BResult<Vec<User>>> {
+        Box::pin(self.inner.clone().pending_members(group_id.to_string()))
+    }
+
+    fn review_pending_members(
+        &self,
+        group_id: &str,
+        user_ids: Vec<String>,
+        approve: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .review_pending_members(group_id.to_string(), user_ids, approve),
+        )
+    }
+
+    fn group_link(&self, group_id: &str) -> BoxFut<'_, BResult<Option<String>>> {
+        Box::pin(self.inner.clone().group_link(group_id.to_string()))
+    }
+
+    fn set_group_link(&self, group_id: &str, enabled: bool) -> BoxFut<'_, BResult<Option<String>>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .set_group_link(group_id.to_string(), enabled),
+        )
+    }
+
+    fn disperse_group(&self, group_id: &str) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().disperse_group(group_id.to_string()))
+    }
+
+    fn group_board(&self, group_id: &str) -> BoxFut<'_, BResult<Vec<BoardItem>>> {
+        Box::pin(self.inner.clone().group_board(group_id.to_string()))
+    }
+
+    fn create_note(&self, group_id: &str, title: &str, pin: bool) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .create_note(group_id.to_string(), title.to_string(), pin),
+        )
+    }
+
+    fn labels(&self) -> Vec<Label> {
+        self.inner.labels()
+    }
+
+    fn set_conversation_label(
+        &self,
+        thread_id: &str,
+        label_id: Option<i64>,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .set_conversation_label(thread_id.to_string(), label_id),
+        )
+    }
 }
 
 /// Phần chữ của tin dùng để tìm kiếm.
@@ -1298,6 +1527,10 @@ fn haystack(m: &Message) -> &str {
         }
         Content::File { name, .. } => name.as_str(),
         Content::Link { title, url, .. } => title.as_deref().unwrap_or(url),
+        Content::Poll { question, .. } => question.as_str(),
+        Content::Contact { name, .. } => name.as_str(),
+        Content::Location { title, .. } => title.as_deref().unwrap_or(""),
+        Content::Reminder { title, .. } => title.as_str(),
         _ => "",
     }
 }

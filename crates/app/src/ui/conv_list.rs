@@ -1,7 +1,8 @@
-//! Cột danh sách hội thoại: tìm kiếm, tab Tất cả/Chưa đọc, mục hội thoại, menu ghim / tắt thông báo.
+//! Cột danh sách hội thoại: tìm kiếm, bộ lọc Tất cả / Chưa đọc / theo thẻ phân loại, mục hội
+//! thoại (kèm thẻ màu), menu ghim / tắt thông báo / phân loại.
 
 use dioxus::prelude::*;
-use shared::model::{Conversation, Message, ThreadKind, User};
+use shared::model::{Conversation, Label, Message, ThreadKind, User};
 
 use super::avatar::Avatar;
 use super::format::{conversation_preview, list_time, preview_text};
@@ -9,28 +10,78 @@ use super::state::{Dialog, OpenThread, use_backend, use_convs, use_ui};
 use crate::icons::{I, Icon};
 use crate::util::fold;
 
+/// Bộ lọc danh sách hội thoại.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Filter {
+    All,
+    Unread,
+    Label(i64),
+}
+
+/// Thẻ phân loại của một hội thoại (mỗi hội thoại tối đa một thẻ).
+fn label_of<'a>(labels: &'a [Label], thread_id: &str) -> Option<&'a Label> {
+    labels
+        .iter()
+        .find(|l| l.thread_ids.iter().any(|t| t == thread_id))
+}
+
+/// Màu "#rrggbb" an toàn để chèn vào style (sai dạng → xám).
+fn safe_color(c: &str) -> &str {
+    let ok = c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|x| x.is_ascii_hexdigit());
+    if ok { c } else { "#8e96a1" }
+}
+
 #[component]
 pub fn ConversationList() -> Element {
     let convs = use_convs();
-    let mut dialog = use_ui().dialog;
+    let backend = use_backend();
+    let ui = use_ui();
+    let mut dialog = ui.dialog;
     let mut query = use_signal(String::new);
-    let mut only_unread = use_signal(|| false);
-    // Menu ngữ cảnh đang mở: (thread id, toạ độ y tương đối) — chỉ một menu một lúc.
+    let mut filter = use_signal(|| Filter::All);
+    // Menu ngữ cảnh đang mở (thread id) — chỉ một menu một lúc.
     let menu = use_signal(|| None::<String>);
+    // Thẻ phân loại (đọc lại khi danh sách hội thoại / thẻ đổi).
+    let labels = use_memo(move || {
+        (ui.conv_rev)();
+        backend.labels()
+    });
 
     let q = query();
     let searching = !q.trim().is_empty();
+    let current = match filter() {
+        // Thẻ vừa bị xoá → về "Tất cả".
+        Filter::Label(id) if !labels.read().iter().any(|l| l.id == id) => Filter::All,
+        f => f,
+    };
     let items: Vec<Conversation> = convs
         .read()
         .iter()
-        .filter(|c| !only_unread() || c.unread_count > 0)
+        .filter(|c| match current {
+            Filter::All => true,
+            Filter::Unread => c.unread_count > 0,
+            Filter::Label(id) => label_of(&labels.read(), &c.id).is_some_and(|l| l.id == id),
+        })
         .cloned()
         .collect();
-    let tab = |active: bool| {
+    let chip = |active: bool| {
         if active {
-            "border-b-2 border-primary pb-2 font-semibold text-primary"
+            "flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-primary-soft px-3 font-semibold text-primary"
         } else {
-            "border-b-2 border-transparent pb-2 text-gray-500 hover:text-gray-800"
+            "flex h-7 shrink-0 items-center gap-1.5 rounded-full bg-gray-100 px-3 text-gray-600 hover:bg-gray-200 hover:text-gray-800"
+        }
+    };
+    let empty_text = match current {
+        Filter::All => "Chưa có hội thoại nào".to_string(),
+        Filter::Unread => "Không có hội thoại chưa đọc".to_string(),
+        Filter::Label(id) => {
+            let name = labels
+                .read()
+                .iter()
+                .find(|l| l.id == id)
+                .map(|l| l.text.clone())
+                .unwrap_or_default();
+            format!("Chưa có hội thoại nào trong thẻ “{name}”")
         }
     };
 
@@ -75,18 +126,42 @@ pub fn ConversationList() -> Element {
             if searching {
                 SearchResults { query: q.clone(), on_pick: move |_| query.set(String::new()) }
             } else {
-                div { class: "flex gap-4 border-b border-line px-4 text-[13px]",
-                    button { class: tab(!only_unread()), onclick: move |_| only_unread.set(false), "Tất cả" }
-                    button { class: tab(only_unread()), onclick: move |_| only_unread.set(true), "Chưa đọc" }
+                div {
+                    class: "scroll-thin flex gap-1.5 overflow-x-auto border-b border-line px-4 pb-2.5 text-[13px]",
+                    role: "tablist",
+                    aria_label: "Lọc hội thoại",
+                    button { class: chip(current == Filter::All), role: "tab", aria_selected: current == Filter::All, onclick: move |_| filter.set(Filter::All), "Tất cả" }
+                    button { class: chip(current == Filter::Unread), role: "tab", aria_selected: current == Filter::Unread, onclick: move |_| filter.set(Filter::Unread), "Chưa đọc" }
+                    for l in labels() {
+                        {
+                            let active = current == Filter::Label(l.id);
+                            let color = safe_color(&l.color).to_string();
+                            rsx! {
+                                button {
+                                    key: "{l.id}",
+                                    class: chip(active),
+                                    role: "tab",
+                                    aria_selected: active,
+                                    "data-label": "{l.id}",
+                                    onclick: move |_| filter.set(Filter::Label(l.id)),
+                                    span { class: "h-2 w-2 rounded-full", style: "background:{color}" }
+                                    "{l.text}"
+                                }
+                            }
+                        }
+                    }
                 }
                 div { class: "scroll-thin flex-1 overflow-y-auto",
                     if items.is_empty() {
-                        div { class: "px-6 py-10 text-center text-[13px] text-gray-500",
-                            if only_unread() { "Không có hội thoại chưa đọc" } else { "Chưa có hội thoại nào" }
-                        }
+                        div { class: "px-6 py-10 text-center text-[13px] text-gray-500", "{empty_text}" }
                     }
                     for c in items {
-                        ConversationItem { key: "{c.id}", conv: c, menu }
+                        {
+                            let label = label_of(&labels.read(), &c.id).cloned();
+                            rsx! {
+                                ConversationItem { key: "{c.id}", conv: c, label, labels: labels(), menu }
+                            }
+                        }
                     }
                 }
             }
@@ -95,10 +170,17 @@ pub fn ConversationList() -> Element {
 }
 
 #[component]
-fn ConversationItem(conv: Conversation, menu: Signal<Option<String>>) -> Element {
+fn ConversationItem(
+    conv: Conversation,
+    label: Option<Label>,
+    labels: Vec<Label>,
+    menu: Signal<Option<String>>,
+) -> Element {
     let backend = use_backend();
     let ui = use_ui();
     let mut menu = menu;
+    // Menu con "Phân loại" đang mở.
+    let mut picking = use_signal(|| false);
     let active = (ui.open)().is_some_and(|t| t.id == conv.id);
     let typing = (ui.typing)().get(&conv.id).cloned();
     let menu_open = menu().as_deref() == Some(conv.id.as_str());
@@ -182,8 +264,28 @@ fn ConversationItem(conv: Conversation, menu: Signal<Option<String>>) -> Element
             });
         }
     };
+    let set_label = {
+        let backend = backend.clone();
+        let id = conv.id.clone();
+        move |label_id: Option<i64>, name: Option<String>| {
+            menu.set(None);
+            picking.set(false);
+            let backend = backend.clone();
+            let id = id.clone();
+            spawn(async move {
+                match backend.set_conversation_label(&id, label_id).await {
+                    Ok(()) => ui.notice(match name {
+                        Some(n) => format!("Đã phân loại vào “{n}”"),
+                        None => "Đã bỏ phân loại".to_string(),
+                    }),
+                    Err(err) => ui.toast(format!("Không phân loại được: {err}")),
+                }
+            });
+        }
+    };
     let id_for_menu = conv.id.clone();
     let id_for_ctx = conv.id.clone();
+    let current_label = label.as_ref().map(|l| l.id);
 
     rsx! {
         div {
@@ -201,6 +303,14 @@ fn ConversationItem(conv: Conversation, menu: Signal<Option<String>>) -> Element
             div { class: "min-w-0 flex-1",
                 div { class: "flex items-center justify-between gap-2",
                     div { class: "flex min-w-0 items-center gap-1",
+                        if let Some(l) = &label {
+                            span {
+                                class: "h-2.5 w-2.5 shrink-0 rounded-full",
+                                style: "background:{safe_color(&l.color)}",
+                                title: "Thẻ: {l.text}",
+                                "data-conv-label": "{l.id}",
+                            }
+                        }
                         span { class: "truncate text-[15px] {title_class}", "{conv.title}" }
                         if conv.muted {
                             span { title: "Đã tắt thông báo",
@@ -248,10 +358,12 @@ fn ConversationItem(conv: Conversation, menu: Signal<Option<String>>) -> Element
                     onclick: move |e| {
                         e.stop_propagation();
                         menu.set(None);
+                        picking.set(false);
                     },
                     oncontextmenu: move |e| {
                         e.prevent_default();
                         menu.set(None);
+                        picking.set(false);
                     },
                 }
                 div {
@@ -268,6 +380,54 @@ fn ConversationItem(conv: Conversation, menu: Signal<Option<String>>) -> Element
                         onclick: toggle_mute,
                         Icon { name: if conv.muted { I::Bell } else { I::BellOff }, size: 16 }
                         if conv.muted { "Bật thông báo" } else { "Tắt thông báo" }
+                    }
+                    if !labels.is_empty() {
+                        button {
+                            class: "flex w-full items-center gap-3 border-t border-line px-3 py-2 text-left text-[14px] text-gray-800 hover:bg-gray-100",
+                            aria_expanded: picking(),
+                            onclick: move |_| picking.toggle(),
+                            Icon { name: I::Tag, size: 16 }
+                            span { class: "flex-1", "Phân loại" }
+                            Icon { name: I::ChevronDown, size: 14, class: if picking() { "rotate-180 text-gray-500" } else { "text-gray-500" } }
+                        }
+                        if picking() {
+                            div { class: "pb-1", role: "menu",
+                                for l in labels.clone() {
+                                    {
+                                        let mut set_label = set_label.clone();
+                                        let on = current_label == Some(l.id);
+                                        let (lid, name) = (l.id, l.text.clone());
+                                        rsx! {
+                                            button {
+                                                key: "{l.id}",
+                                                class: "flex w-full items-center gap-2.5 py-1.5 pr-3 pl-9 text-left text-[13.5px] text-gray-800 hover:bg-gray-100",
+                                                role: "menuitemradio",
+                                                aria_checked: on,
+                                                onclick: move |_| set_label(Some(lid), Some(name.clone())),
+                                                span { class: "h-2.5 w-2.5 shrink-0 rounded-full", style: "background:{safe_color(&l.color)}" }
+                                                span { class: "flex-1 truncate", "{l.text}" }
+                                                if on {
+                                                    Icon { name: I::Check, size: 14, class: "text-primary" }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                if current_label.is_some() {
+                                    {
+                                        let mut set_label = set_label.clone();
+                                        rsx! {
+                                            button {
+                                                class: "flex w-full items-center gap-2.5 py-1.5 pr-3 pl-9 text-left text-[13.5px] text-gray-600 hover:bg-gray-100",
+                                                onclick: move |_| set_label(None, None),
+                                                Icon { name: I::X, size: 12 }
+                                                "Bỏ phân loại"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

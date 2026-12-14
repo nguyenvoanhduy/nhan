@@ -1,15 +1,22 @@
 //! Hiển thị nội dung tin theo loại: chữ (có @nhắc tên), ảnh (bấm → trình xem ảnh), file (bấm → mở /
-//! tải), sticker, link, video (mở ngoài), thoại, GIF; lớp phủ "đang gửi" / "lỗi" cho media.
+//! tải, nút "Lưu về máy"), sticker, link, video (mở ngoài), thoại, GIF, bình chọn, danh thiếp, vị trí,
+//! nhắc hẹn; lớp phủ "đang gửi" / "lỗi" cho media. Ảnh nhận được hiển thị qua cache
+//! (`Backend::media_src`), vẽ lại khi có `AppEvent::MediaCached`.
 
 use dioxus::prelude::*;
-use shared::model::{Content, Mention, Message, SendStatus};
+use shared::Timestamp;
+use shared::model::{Content, Mention, Message, SendStatus, ThreadKind};
 
 use super::ThreadMsgs;
 use super::attach::ext_color;
 use crate::icons::{I, Icon};
-use crate::ui::format::{domain, duration, file_ext, file_size};
+use crate::ui::avatar::Avatar;
+use crate::ui::format::{domain, duration, file_ext, file_size, when_label};
 use crate::ui::lightbox::Gallery;
-use crate::ui::state::use_ui;
+use crate::ui::media::{media_src, save_to_disk};
+use crate::ui::poll::PollCard;
+use crate::ui::state::{use_backend, use_ui};
+use crate::util::now;
 
 /// Nội dung hiển thị không cần khung bong bóng (ảnh/sticker/GIF/video không chú thích).
 pub fn is_bare(c: &Content) -> bool {
@@ -91,6 +98,9 @@ fn SendOverlay(status: SendStatus) -> Element {
 #[component]
 pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<String>) -> Element {
     let ui = use_ui();
+    let backend = use_backend();
+    // Vẽ lại khi ảnh vừa vào cache.
+    let _ = (ui.media_rev)();
     let thread = try_use_context::<ThreadMsgs>();
     let status = msg.status;
     let time_pill = time.map(|t| {
@@ -121,7 +131,10 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
             caption,
         } => {
             let (w, h) = fit(width, height);
-            let src = thumb_url.filter(|t| !t.is_empty()).unwrap_or(url);
+            let src = media_src(
+                &backend,
+                &thumb_url.filter(|t| !t.is_empty()).unwrap_or(url),
+            );
             let rounded = if bare { "rounded-lg" } else { "rounded-md" };
             // Bản "đang gửi" đầu tiên chưa có URL (đang tải lên) → khung giữ chỗ.
             let ready = !src.is_empty();
@@ -193,18 +206,26 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
                             Icon { name: I::Alert, size: 16 }
                         }
                     },
-                    SendStatus::Sent => rsx! {
-                        span { class: "flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/5 text-gray-600 transition group-hover/file:bg-primary group-hover/file:text-white",
-                            Icon { name: I::Download, size: 16 }
-                        }
-                    },
+                    SendStatus::Sent => rsx! {},
                 }
             };
             let row = "group/file flex w-[300px] max-w-full items-center gap-3 py-0.5";
             if status == SendStatus::Sent && !url.is_empty() {
+                let (save_url, save_name) = (url.clone(), name.clone());
                 rsx! {
-                    ExtLink { href: url, class: row.to_string(), title: format!("Mở / tải về {name}"), download: name.clone(),
-                        {body}
+                    div { class: row,
+                        ExtLink { href: url, class: "flex min-w-0 flex-1 items-center gap-3".to_string(), title: format!("Mở {name}"),
+                            {body}
+                        }
+                        button {
+                            class: "flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/5 text-gray-600 transition hover:bg-primary hover:text-white dark:bg-white/10",
+                            title: "Lưu về máy",
+                            onclick: move |e| {
+                                e.stop_propagation();
+                                save_to_disk(backend.clone(), ui, save_url.clone(), save_name.clone());
+                            },
+                            Icon { name: I::Download, size: 16 }
+                        }
                     }
                 }
             } else {
@@ -235,7 +256,7 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
             }
         }
         Content::Gif { url, thumb_url } => {
-            let src = thumb_url.unwrap_or(url);
+            let src = media_src(&backend, &thumb_url.unwrap_or(url));
             rsx! {
                 div {
                     class: "relative w-[220px] cursor-zoom-in overflow-hidden rounded-lg bg-gray-200",
@@ -257,7 +278,7 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
         } => rsx! {
             ExtLink { href: url, class: "relative block h-[169px] w-[300px] overflow-hidden rounded-lg bg-gray-800", title: "Mở video".to_string(),
                 if let Some(t) = thumb_url {
-                    img { class: "h-full w-full object-cover opacity-90", src: "{t}", alt: "Video" }
+                    img { class: "h-full w-full object-cover opacity-90", src: "{media_src(&backend, &t)}", alt: "Video" }
                 }
                 span { class: "absolute inset-0 flex items-center justify-center",
                     span { class: "flex h-12 w-12 items-center justify-center rounded-full bg-black/50 pl-1 text-white ring-2 ring-white/70 transition hover:scale-110",
@@ -306,7 +327,7 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
                 ExtLink { href: url.clone(), class: "block break-all text-[15px] text-primary hover:underline", "{url}" }
                 ExtLink { href: url.clone(), class: "mt-2 flex w-[320px] max-w-full overflow-hidden rounded-md border border-black/10 bg-surface",
                     if let Some(t) = thumb_url {
-                        img { class: "h-[76px] w-[76px] shrink-0 object-cover", src: "{t}", alt: "" }
+                        img { class: "h-[76px] w-[76px] shrink-0 object-cover", src: "{media_src(&backend, &t)}", alt: "" }
                     } else {
                         span { class: "flex h-[76px] w-[76px] shrink-0 items-center justify-center bg-gray-100 text-gray-400",
                             Icon { name: I::Link, size: 24 }
@@ -324,25 +345,151 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
                 }
             }
         }
-        // TẠM (Phase 6.5): UI agent thay bằng thẻ bình chọn / danh thiếp / vị trí / nhắc hẹn.
-        Content::Poll { .. }
-        | Content::Contact { .. }
-        | Content::Location { .. }
-        | Content::Reminder { .. } => {
-            let summary = crate::ui::format::preview_text(&msg.content);
-            rsx! {
-                div { class: "flex items-center gap-1.5 text-[14px] italic text-gray-500",
-                    Icon { name: I::Info, size: 14 }
-                    "{summary}"
-                }
-            }
-        }
+        Content::Poll { poll_id, question } => rsx! {
+            PollCard { poll_id, question }
+        },
+        Content::Contact {
+            user_id,
+            name,
+            avatar_url,
+            phone,
+        } => rsx! {
+            ContactCard { user_id, name, avatar_url, phone }
+        },
+        Content::Location {
+            lat,
+            lng,
+            title,
+            address,
+        } => rsx! {
+            LocationCard { lat, lng, title, address }
+        },
+        Content::Reminder { title, at } => rsx! {
+            ReminderCard { title, at }
+        },
         Content::Unsupported { summary, .. } => rsx! {
             div { class: "flex items-center gap-1.5 text-[14px] italic text-gray-500",
                 Icon { name: I::Info, size: 14 }
                 "{summary}"
             }
         },
+    }
+}
+
+/// Danh thiếp: ảnh đại diện, tên, SĐT; "Xem hồ sơ" và "Nhắn tin".
+#[component]
+fn ContactCard(
+    user_id: String,
+    name: String,
+    avatar_url: Option<String>,
+    phone: Option<String>,
+) -> Element {
+    let ui = use_ui();
+    let backend = use_backend();
+    let me = backend.own_id().as_deref() == Some(user_id.as_str());
+    let (id_profile, id_chat) = (user_id.clone(), user_id.clone());
+    rsx! {
+        div { class: "w-[280px] max-w-full", "data-contact": "{user_id}",
+            div { class: "flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-gray-500",
+                Icon { name: I::IdCard, size: 14 }
+                "Danh thiếp"
+            }
+            button {
+                class: "mt-2 flex w-full items-center gap-3 text-left",
+                title: "Xem trang cá nhân",
+                onclick: move |_| ui.open_profile(&id_profile),
+                Avatar { name: name.clone(), url: avatar_url, size: 48 }
+                span { class: "min-w-0 flex-1",
+                    span { class: "block truncate text-[15px] font-semibold text-gray-900", "{name}" }
+                    if let Some(p) = phone {
+                        span { class: "block truncate text-[13px] text-gray-500", "{p}" }
+                    }
+                }
+            }
+            div { class: "mt-2.5 flex gap-2 border-t border-black/10 pt-2.5 dark:border-white/10",
+                button {
+                    class: "flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md bg-black/5 text-[13px] font-medium text-gray-800 hover:bg-black/10 dark:bg-white/10 dark:hover:bg-white/15",
+                    onclick: move |_| ui.open_profile(&user_id),
+                    Icon { name: I::User, size: 15 }
+                    "Xem hồ sơ"
+                }
+                if !me {
+                    button {
+                        class: "flex h-8 flex-1 items-center justify-center gap-1.5 rounded-md bg-primary-soft text-[13px] font-semibold text-primary hover:brightness-95",
+                        onclick: move |_| ui.chat_with(&backend, &id_chat, ThreadKind::User),
+                        Icon { name: I::Chat, size: 15 }
+                        "Nhắn tin"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Link OpenStreetMap tới một toạ độ (không nhúng bản đồ).
+pub fn osm_url(lat: f64, lng: f64) -> String {
+    format!("https://www.openstreetmap.org/?mlat={lat:.6}&mlon={lng:.6}#map=17/{lat:.6}/{lng:.6}")
+}
+
+/// Vị trí: ghim, tên địa điểm, địa chỉ, toạ độ; "Mở bản đồ" mở OpenStreetMap ở trình duyệt.
+#[component]
+fn LocationCard(lat: f64, lng: f64, title: Option<String>, address: Option<String>) -> Element {
+    let href = osm_url(lat, lng);
+    let title = title
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| "Vị trí được chia sẻ".into());
+    rsx! {
+        div { class: "w-[300px] max-w-full", "data-location": "1",
+            div { class: "flex items-start gap-3",
+                span { class: "flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-600 dark:text-red-300",
+                    Icon { name: I::MapPin, size: 22 }
+                }
+                div { class: "min-w-0 flex-1",
+                    div { class: "text-[15px] font-semibold leading-snug text-gray-900", "{title}" }
+                    if let Some(a) = address.filter(|a| !a.trim().is_empty()) {
+                        div { class: "mt-0.5 text-[13px] leading-snug text-gray-600", "{a}" }
+                    }
+                    div { class: "mt-0.5 text-[12px] tabular-nums text-gray-400", "{lat:.5}, {lng:.5}" }
+                }
+            }
+            ExtLink {
+                href,
+                class: "mt-2.5 flex h-8 items-center justify-center gap-1.5 rounded-md bg-primary-soft text-[13px] font-semibold text-primary hover:brightness-95".to_string(),
+                title: "Mở bản đồ OpenStreetMap ở trình duyệt".to_string(),
+                Icon { name: I::ExternalLink, size: 14 }
+                "Mở bản đồ"
+            }
+        }
+    }
+}
+
+/// Nhắc hẹn: tiêu đề + thời điểm (đã qua thì mờ đi).
+#[component]
+fn ReminderCard(title: String, at: Option<Timestamp>) -> Element {
+    let past = at.is_some_and(|t| t < now());
+    rsx! {
+        div { class: "flex w-[280px] max-w-full items-start gap-3", "data-reminder": "1",
+            span {
+                class: "flex h-11 w-11 shrink-0 items-center justify-center rounded-full",
+                class: if past { "bg-gray-100 text-gray-500" } else { "bg-amber-100 text-amber-700 dark:bg-amber-50 dark:text-amber-800" },
+                Icon { name: I::Alarm, size: 22 }
+            }
+            div { class: "min-w-0 flex-1",
+                div { class: "text-[12px] font-semibold uppercase tracking-wide text-gray-500", "Nhắc hẹn" }
+                div { class: "mt-0.5 break-words text-[15px] font-semibold leading-snug text-gray-900", "{title}" }
+                if let Some(t) = at {
+                    div {
+                        class: "mt-0.5 flex items-center gap-1 text-[13px]",
+                        class: if past { "text-gray-500" } else { "text-amber-700 dark:text-amber-800" },
+                        Icon { name: I::Clock, size: 13 }
+                        "{when_label(t)}"
+                        if past {
+                            span { class: "ml-1 text-gray-400", "· Đã qua" }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -390,6 +537,14 @@ pub fn split_mentions(text: &str, mentions: &[Mention]) -> Vec<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osm_link() {
+        assert_eq!(
+            osm_url(10.779_783, 106.686_404),
+            "https://www.openstreetmap.org/?mlat=10.779783&mlon=106.686404#map=17/10.779783/106.686404"
+        );
+    }
 
     #[test]
     fn mentions_split_by_utf16() {

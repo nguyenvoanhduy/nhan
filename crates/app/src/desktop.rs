@@ -258,6 +258,8 @@ fn show_window() {
 
 /// Khay hệ thống + badge. Gọi một lần trong `App`.
 pub fn use_desktop_shell(unread: Memo<u32>) {
+    // Ảnh đã cache trên máy (`/nhan-media/...` từ `Backend::media_src`).
+    crate::backend::media::use_media_protocol();
     let tray = use_hook(|| {
         let tray = build_tray();
         if tray.is_some() {

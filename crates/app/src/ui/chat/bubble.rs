@@ -7,8 +7,8 @@ use super::content::{MessageContent, is_bare};
 use crate::icons::{I, Icon};
 use crate::ui::avatar::Avatar;
 use crate::ui::format::clock;
+use crate::ui::media::{save_to_disk, saveable};
 use crate::ui::state::{use_backend, use_ui};
-use crate::util::js_str;
 
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😆", "😮", "😢", "😡"];
 
@@ -136,6 +136,16 @@ pub fn Bubble(
     let can_resend = mine && msg.status == SendStatus::Failed && copy_text.is_some();
     let msg_for_forward = msg.clone();
     let mut forward = ui.forward;
+    // Ảnh / tệp / video lưu về máy được.
+    let save = saveable(&msg).map(|(url, name)| {
+        let backend = backend.clone();
+        move |_: MouseEvent| {
+            menu.set(false);
+            save_to_disk(backend.clone(), ui, url.clone(), name.clone());
+        }
+    });
+    let sender_id = msg.sender_id.clone();
+    let sender_id2 = msg.sender_id.clone();
 
     rsx! {
         if let Some(label) = day {
@@ -147,13 +157,23 @@ pub fn Bubble(
             if show_avatar {
                 div { class: "w-9 shrink-0",
                     if first {
-                        Avatar { name: name.clone(), size: 36 }
+                        button {
+                            class: "rounded-full",
+                            title: "Xem trang cá nhân",
+                            onclick: move |_| ui.open_profile(&sender_id),
+                            Avatar { name: name.clone(), url: backend.user(&msg.sender_id).and_then(|u| u.avatar_url), size: 36 }
+                        }
                     }
                 }
             }
             div { class: "flex max-w-[min(70%,560px)] min-w-0 flex-col {col}",
                 if show_avatar && first {
-                    div { class: "mb-0.5 px-1 text-[12px] text-gray-500", "{name}" }
+                    button {
+                        class: "mb-0.5 px-1 text-left text-[12px] text-gray-500 hover:text-primary hover:underline",
+                        title: "Xem trang cá nhân",
+                        onclick: move |_| ui.open_profile(&sender_id2),
+                        "{name}"
+                    }
                 }
                 div { class: "flex items-center gap-1.5 {row}",
                     // Bong bóng
@@ -228,7 +248,7 @@ pub fn Bubble(
                                         label: "Sao chép",
                                         onclick: move |_| {
                                             menu.set(false);
-                                            copy_to_clipboard(&text);
+                                            crate::util::copy_text(&text);
                                         },
                                     }
                                 }
@@ -241,6 +261,9 @@ pub fn Bubble(
                                             forward.set(Some(msg_for_forward.clone()));
                                         },
                                     }
+                                }
+                                if let Some(save) = save {
+                                    MenuItem { icon: I::Download, label: "Lưu về máy", onclick: save }
                                 }
                                 if mine && can_act {
                                     MenuItem { icon: I::Undo, label: "Thu hồi", onclick: recall }
@@ -267,13 +290,6 @@ pub fn Bubble(
             }
         }
     }
-}
-
-fn copy_to_clipboard(text: &str) {
-    let _ = document::eval(&format!(
-        "navigator.clipboard?.writeText({});",
-        js_str(text)
-    ));
 }
 
 #[component]

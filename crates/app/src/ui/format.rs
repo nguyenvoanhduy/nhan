@@ -121,7 +121,17 @@ pub fn day_label(ts: Timestamp) -> String {
         return "Hôm qua".into();
     }
     let t = local(ts);
-    let wd = match t.weekday() {
+    format!(
+        "{}, {:02}/{:02}/{}",
+        weekday(t.weekday()),
+        t.day(),
+        u8::from(t.month()),
+        t.year()
+    )
+}
+
+fn weekday(w: time::Weekday) -> &'static str {
+    match w {
         time::Weekday::Monday => "Thứ Hai",
         time::Weekday::Tuesday => "Thứ Ba",
         time::Weekday::Wednesday => "Thứ Tư",
@@ -129,12 +139,70 @@ pub fn day_label(ts: Timestamp) -> String {
         time::Weekday::Friday => "Thứ Sáu",
         time::Weekday::Saturday => "Thứ Bảy",
         time::Weekday::Sunday => "Chủ Nhật",
+    }
+}
+
+/// Một thời điểm đầy đủ (nhắc hẹn, hạn bình chọn): "Hôm nay lúc 20:00", "Ngày mai lúc 18:00",
+/// "Thứ Năm, 18/12/2026 lúc 18:00".
+pub fn when_label(ts: Timestamp) -> String {
+    let today = now();
+    let (t, d) = (local(ts), local(today).date());
+    let day = if t.date() == d {
+        "Hôm nay".to_string()
+    } else if d.next_day() == Some(t.date()) {
+        "Ngày mai".to_string()
+    } else if d.previous_day() == Some(t.date()) {
+        "Hôm qua".to_string()
+    } else {
+        format!(
+            "{}, {:02}/{:02}/{}",
+            weekday(t.weekday()),
+            t.day(),
+            u8::from(t.month()),
+            t.year()
+        )
     };
+    format!("{day} lúc {}", clock(ts))
+}
+
+/// "Truy cập 5 phút trước" / "Vừa truy cập" / "Truy cập 12/11/2026".
+pub fn last_seen(ts: Timestamp) -> String {
+    let mins = (now() - ts).whole_minutes().max(0);
+    match mins {
+        0..5 => "Vừa truy cập".into(),
+        5..60 => format!("Truy cập {mins} phút trước"),
+        60..1440 => format!("Truy cập {} giờ trước", mins / 60),
+        1440..10_080 => format!("Truy cập {} ngày trước", mins / 1440),
+        _ => {
+            let t = local(ts);
+            format!(
+                "Truy cập {:02}/{:02}/{}",
+                t.day(),
+                u8::from(t.month()),
+                t.year()
+            )
+        }
+    }
+}
+
+/// Ngày sinh "YYYY-MM-DD" → "12/05/1998" (giữ nguyên nếu sai dạng).
+pub fn dob_label(dob: &str) -> String {
+    match dob.split('-').collect::<Vec<_>>().as_slice() {
+        [y, m, d] => format!("{d}/{m}/{y}"),
+        _ => dob.to_string(),
+    }
+}
+
+/// Giá trị cho ô `datetime-local` theo giờ địa phương ("YYYY-MM-DDTHH:MM").
+pub fn datetime_local_value(ts: Timestamp) -> String {
+    let t = local(ts);
     format!(
-        "{wd}, {:02}/{:02}/{}",
-        t.day(),
+        "{}-{:02}-{:02}T{:02}:{:02}",
+        t.year(),
         u8::from(t.month()),
-        t.year()
+        t.day(),
+        t.hour(),
+        t.minute()
     )
 }
 
@@ -223,6 +291,25 @@ mod tests {
         let mut names = vec!["Đức", "Bảo", "Dũng", "An", "Ánh"];
         names.sort_by_key(|n| name_sort_key(n));
         assert_eq!(names, ["An", "Ánh", "Bảo", "Đức", "Dũng"]);
+    }
+
+    #[test]
+    fn time_labels() {
+        assert_eq!(dob_label("1998-05-12"), "12/05/1998");
+        assert_eq!(dob_label("?"), "?");
+        let t = now();
+        assert!(when_label(t).starts_with("Hôm nay lúc "));
+        assert!(when_label(t + time::Duration::days(1)).starts_with("Ngày mai lúc "));
+        assert_eq!(last_seen(t), "Vừa truy cập");
+        assert_eq!(
+            last_seen(t - time::Duration::minutes(90)),
+            "Truy cập 1 giờ trước"
+        );
+        let v = datetime_local_value(t);
+        assert_eq!(
+            crate::util::parse_local_datetime(&v).map(clock),
+            Some(clock(t))
+        );
     }
 
     #[test]
