@@ -85,7 +85,7 @@ pub fn ForwardDialog(msg: Message) -> Element {
             class: "fixed inset-0 z-50 flex items-center justify-center bg-black/40",
             onclick: move |_| close(),
             div {
-                class: "flex max-h-[80vh] w-[440px] flex-col overflow-hidden rounded-lg bg-white shadow-2xl",
+                class: "flex max-h-[80vh] w-[440px] flex-col overflow-hidden rounded-lg bg-surface shadow-2xl",
                 role: "dialog",
                 aria_label: "Chuyển tiếp tin nhắn",
                 onclick: move |e| e.stop_propagation(),
@@ -104,7 +104,7 @@ pub fn ForwardDialog(msg: Message) -> Element {
                     }
                 }
                 div { class: "px-4 pt-3",
-                    div { class: "flex h-8 items-center gap-2 rounded-full bg-gray-100 px-3 text-gray-500 focus-within:bg-white focus-within:ring-1 focus-within:ring-primary",
+                    div { class: "flex h-8 items-center gap-2 rounded-full bg-gray-100 px-3 text-gray-500 focus-within:bg-surface focus-within:ring-1 focus-within:ring-primary",
                         Icon { name: I::Search, size: 15 }
                         input {
                             class: "w-full bg-transparent text-[14px] text-gray-900 outline-none placeholder:text-gray-500",
@@ -167,7 +167,7 @@ pub fn ForwardDialog(msg: Message) -> Element {
                 }
                 div { class: "border-t border-line bg-gray-50 px-4 py-2.5",
                     div { class: "mb-1 text-[12px] font-medium text-gray-500", "Nội dung chuyển tiếp" }
-                    div { class: "line-clamp-2 rounded-md border border-line bg-white px-2.5 py-1.5 text-[13.5px] text-gray-800", "{text}" }
+                    div { class: "line-clamp-2 rounded-md border border-line bg-surface px-2.5 py-1.5 text-[13.5px] text-gray-800", "{text}" }
                 }
                 div { class: "flex items-center justify-between gap-2 border-t border-line px-4 py-3",
                     span { class: "text-[13px] text-gray-500", "Đã chọn {chosen.len()}/{MAX_TARGETS}" }

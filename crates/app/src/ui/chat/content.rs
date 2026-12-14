@@ -80,7 +80,7 @@ fn SendOverlay(status: SendStatus) -> Element {
         },
         SendStatus::Failed => rsx! {
             span { class: "absolute inset-0 flex items-center justify-center bg-black/30", title: "Gửi không thành công",
-                span { class: "flex h-10 w-10 items-center justify-center rounded-full bg-white text-red-600 shadow",
+                span { class: "flex h-10 w-10 items-center justify-center rounded-full bg-surface text-red-600 shadow",
                     Icon { name: I::Alert, size: 22, stroke: 2.5 }
                 }
             }
@@ -304,7 +304,7 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
             let host = domain(&url).to_string();
             rsx! {
                 ExtLink { href: url.clone(), class: "block break-all text-[15px] text-primary hover:underline", "{url}" }
-                ExtLink { href: url.clone(), class: "mt-2 flex w-[320px] max-w-full overflow-hidden rounded-md border border-black/10 bg-white",
+                ExtLink { href: url.clone(), class: "mt-2 flex w-[320px] max-w-full overflow-hidden rounded-md border border-black/10 bg-surface",
                     if let Some(t) = thumb_url {
                         img { class: "h-[76px] w-[76px] shrink-0 object-cover", src: "{t}", alt: "" }
                     } else {

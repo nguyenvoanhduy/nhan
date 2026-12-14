@@ -92,7 +92,7 @@ pub fn StickerPicker(id: String, kind: ThreadKind, open: Signal<bool>) -> Elemen
         // Bấm ra ngoài để đóng.
         div { class: "fixed inset-0 z-30", onclick: move |_| open.set(false) }
         div {
-            class: "absolute bottom-full left-2 z-40 mb-1 flex w-[352px] flex-col overflow-hidden rounded-xl border border-line bg-white shadow-xl",
+            class: "absolute bottom-full left-2 z-40 mb-1 flex w-[352px] flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-xl",
             role: "dialog",
             aria_label: "Chọn sticker",
             div { class: "flex items-center gap-2 border-b border-line px-3 py-2.5",

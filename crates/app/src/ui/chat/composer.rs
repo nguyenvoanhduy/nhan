@@ -1,4 +1,5 @@
-//! Ô soạn tin: Enter gửi, Shift+Enter xuống dòng, thanh trả lời, báo "đang soạn" (~3 giây/lần),
+//! Ô soạn tin: Enter gửi, Shift+Enter xuống dòng (hoặc Ctrl+Enter gửi, Enter xuống dòng — theo
+//! Cài đặt › Soạn tin), thanh trả lời, báo "đang soạn" (~3 giây/lần),
 //! `@nhắc tên` trong nhóm (gõ `@` → chọn thành viên / "@Tất cả"), đính kèm ảnh/tệp (nút chọn,
 //! dán ảnh; kéo-thả ở `ChatView`) với khay xem trước, bảng sticker.
 
@@ -27,9 +28,7 @@ const MAX_SUGGESTIONS: usize = 8;
 fn group_candidates(backend: &SharedBackend, group_id: &str) -> Vec<Candidate> {
     let own = backend.own_id();
     let members = backend
-        .groups()
-        .ok()
-        .and_then(|gs| gs.into_iter().find(|g| g.id == group_id))
+        .group(group_id)
         .map(|g| g.member_ids)
         .unwrap_or_default();
     let mut out = vec![Candidate {
@@ -69,9 +68,13 @@ pub fn Composer(
     let mut query = use_signal(|| None::<Query>);
     let mut sel = use_signal(|| 0usize);
     let group = kind == ThreadKind::Group;
+    let enter_to_send = (ui.settings)().enter_to_send;
+    let send_hint = if enter_to_send { "Enter" } else { "Ctrl+Enter" };
     let candidates = use_memo({
         let (backend, id) = (backend.clone(), id.clone());
         move || {
+            // Đọc lại khi thành viên nhóm đổi.
+            (ui.conv_rev)();
             if group {
                 group_candidates(&backend, &id)
             } else {
@@ -230,7 +233,7 @@ pub fn Composer(
         }
     };
     let placeholder = if n_files > 0 {
-        "Thêm lời nhắn (gửi ngay sau tệp) — Enter để gửi".to_string()
+        format!("Thêm lời nhắn (gửi ngay sau tệp) — {send_hint} để gửi")
     } else if group {
         format!("@, tin nhắn tới {title}")
     } else {
@@ -241,10 +244,10 @@ pub fn Composer(
     let active = sel().min(n_sugg.saturating_sub(1));
 
     rsx! {
-        footer { class: "relative shrink-0 border-t border-line bg-white",
+        footer { class: "relative shrink-0 border-t border-line bg-surface",
             if popup_open {
                 div {
-                    class: "absolute bottom-full left-3 z-30 mb-1 w-80 overflow-hidden rounded-lg border border-line bg-white py-1 shadow-xl",
+                    class: "absolute bottom-full left-3 z-30 mb-1 w-80 overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-xl",
                     role: "listbox",
                     aria_label: "Nhắc tên thành viên",
                     div { class: "px-3 pt-1 pb-1.5 text-[12px] font-medium text-gray-500", "Nhắc tên thành viên" }
@@ -256,7 +259,7 @@ pub fn Composer(
                                 button {
                                     key: "{c.user_id}",
                                     class: "flex w-full items-center gap-2.5 px-3 py-1.5 text-left",
-                                    class: if i == active { "bg-[#e5efff]" } else { "hover:bg-gray-100" },
+                                    class: if i == active { "bg-primary-soft" } else { "hover:bg-gray-100" },
                                     role: "option",
                                     aria_selected: i == active,
                                     // Giữ focus ở ô soạn tin.
@@ -264,7 +267,7 @@ pub fn Composer(
                                     onmouseenter: move |_| sel.set(i),
                                     onclick: move |_| pick(c2.clone()),
                                     if all {
-                                        span { class: "flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#e5efff] text-primary",
+                                        span { class: "flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-soft text-primary",
                                             Icon { name: I::AtSign, size: 16 }
                                         }
                                         span { class: "min-w-0",
@@ -286,7 +289,7 @@ pub fn Composer(
             }
             div { class: "flex items-center gap-1 border-b border-line px-2 py-1",
                 button {
-                    class: if stickers_open() { "rounded-md bg-[#e5efff] p-1.5 text-primary" } else { tool_btn },
+                    class: if stickers_open() { "rounded-md bg-primary-soft p-1.5 text-primary" } else { tool_btn },
                     title: "Gửi sticker",
                     onclick: move |_| stickers_open.toggle(),
                     Icon { name: I::Smile }
@@ -369,7 +372,10 @@ pub fn Composer(
                                 _ => {}
                             }
                         }
-                        if key == Key::Enter && !e.modifiers().shift() && !e.is_composing() {
+                        let m = e.modifiers();
+                        let send_now = key == Key::Enter && !e.is_composing()
+                            && if enter_to_send { !m.shift() } else { m.ctrl() || m.meta() };
+                        if send_now {
                             e.prevent_default();
                             send_key();
                         } else if key == Key::Escape && reply.peek().is_some() {
@@ -378,9 +384,9 @@ pub fn Composer(
                     },
                 }
                 button {
-                    class: "flex h-9 items-center gap-1.5 rounded-md px-3 font-semibold text-primary hover:bg-[#e5efff] disabled:cursor-default disabled:text-gray-300 disabled:hover:bg-transparent",
+                    class: "flex h-9 items-center gap-1.5 rounded-md px-3 font-semibold text-primary hover:bg-primary-soft disabled:cursor-default disabled:text-gray-300 disabled:hover:bg-transparent",
                     disabled: empty,
-                    title: if n_files > 0 { "Gửi {n_files} tệp (Enter)" } else { "Gửi (Enter)" },
+                    title: if n_files > 0 { "Gửi {n_files} tệp ({send_hint})" } else { "Gửi ({send_hint})" },
                     onclick: move |_| send_click(),
                     Icon { name: I::Send }
                 }

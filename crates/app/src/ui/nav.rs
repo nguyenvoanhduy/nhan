@@ -1,14 +1,17 @@
-//! Nav rail bên trái: ảnh đại diện, chuyển mục, menu tài khoản + hộp thoại đăng xuất.
+//! Nav rail bên trái: ảnh đại diện, chuyển trang (Tin nhắn / Danh bạ / Cài đặt), menu tài khoản +
+//! hộp thoại đăng xuất.
 
 use dioxus::prelude::*;
 
 use super::avatar::Avatar;
-use super::state::{use_backend, use_ui};
+use super::state::{View, use_backend, use_ui};
 use crate::icons::{I, Icon};
 
 #[component]
 pub fn NavRail() -> Element {
     let backend = use_backend();
+    let ui = use_ui();
+    let mut view = ui.view;
     let mut menu = use_signal(|| false);
     let mut confirm = use_signal(|| false);
     let me = backend.own_id().and_then(|id| backend.user(&id));
@@ -18,38 +21,74 @@ pub fn NavRail() -> Element {
         .unwrap_or_else(|| "Tôi".into());
     let avatar = me.as_ref().and_then(|u| u.avatar_url.clone());
 
-    let item = "flex h-12 w-12 items-center justify-center rounded-lg text-white/90 transition hover:bg-white/15";
+    // Lời mời kết bạn chưa xử lý (đọc lại khi danh bạ đổi).
+    let _ = (ui.conv_rev)();
+    let hidden = (ui.hidden_requests)();
+    let requests = backend
+        .friend_requests()
+        .iter()
+        .filter(|r| !hidden.contains(&r.user.id))
+        .count();
+    let current = view();
+    let item = "relative flex h-12 w-12 items-center justify-center rounded-lg text-white/90 transition hover:bg-white/15";
+    let active = |v: View| {
+        if current == v {
+            "bg-white/20 text-white"
+        } else {
+            ""
+        }
+    };
     rsx! {
-        nav { class: "relative z-30 flex w-16 shrink-0 flex-col items-center gap-2 bg-primary py-4",
+        nav { class: "relative z-30 flex w-16 shrink-0 flex-col items-center gap-2 bg-primary py-4 dark:bg-[#123a73]",
             button {
                 class: "mb-4 rounded-full ring-2 ring-white/60 transition hover:ring-white",
                 title: "{name}",
                 onclick: move |_| menu.toggle(),
                 Avatar { name: name.clone(), url: avatar.clone(), size: 44 }
             }
-            button { class: "{item} bg-white/20 text-white", title: "Tin nhắn", Icon { name: I::Chat, size: 26 } }
             button {
-                class: "{item} cursor-not-allowed opacity-60",
-                title: "Danh bạ (sắp có)",
+                class: "{item} {active(View::Chat)}",
+                title: "Tin nhắn",
+                onclick: move |_| view.set(View::Chat),
+                Icon { name: I::Chat, size: 26 }
+            }
+            button {
+                class: "{item} {active(View::Contacts)}",
+                title: "Danh bạ",
+                onclick: move |_| view.set(View::Contacts),
                 Icon { name: I::Contacts, size: 26 }
+                if requests > 0 {
+                    span { class: "absolute top-1 right-1 min-w-[18px] rounded-full bg-[#fa3e3e] px-1 text-center text-[11px] font-semibold leading-[18px] text-white ring-2 ring-primary dark:ring-[#123a73]",
+                        if requests > 9 { "9+" } else { "{requests}" }
+                    }
+                }
             }
             div { class: "flex-1" }
             button {
-                class: if menu() { "{item} bg-white/20" } else { "{item}" },
+                class: "{item} {active(View::Settings)}",
                 title: "Cài đặt",
-                onclick: move |_| menu.toggle(),
+                onclick: move |_| view.set(View::Settings),
                 Icon { name: I::Settings, size: 26 }
             }
 
             if menu() {
                 div { class: "fixed inset-0 z-40", onclick: move |_| menu.set(false) }
-                div { class: "absolute bottom-4 left-[68px] z-50 w-64 overflow-hidden rounded-xl border border-line bg-white py-1 text-gray-800 shadow-xl",
+                div { class: "absolute bottom-4 left-[68px] z-50 w-64 overflow-hidden rounded-xl border border-line bg-surface py-1 text-gray-800 shadow-xl",
                     div { class: "flex items-center gap-3 border-b border-line px-4 py-3",
                         Avatar { name: name.clone(), url: avatar.clone(), size: 40 }
                         div { class: "min-w-0",
                             div { class: "truncate font-semibold", "{name}" }
                             div { class: "text-xs text-gray-500", "Tài khoản đang đăng nhập" }
                         }
+                    }
+                    button {
+                        class: "flex w-full items-center gap-3 px-4 py-2.5 text-left text-[14px] text-gray-800 hover:bg-gray-100",
+                        onclick: move |_| {
+                            menu.set(false);
+                            view.set(View::Settings);
+                        },
+                        Icon { name: I::Settings, size: 18 }
+                        "Cài đặt"
                     }
                     button {
                         class: "flex w-full items-center gap-3 px-4 py-2.5 text-left text-[14px] text-red-600 hover:bg-red-50",
@@ -70,7 +109,7 @@ pub fn NavRail() -> Element {
 }
 
 #[component]
-fn LogoutDialog(open: Signal<bool>) -> Element {
+pub(super) fn LogoutDialog(open: Signal<bool>) -> Element {
     let backend = use_backend();
     let ui = use_ui();
     let mut wipe = use_signal(|| false);
@@ -105,7 +144,7 @@ fn LogoutDialog(open: Signal<bool>) -> Element {
                 }
             },
             div {
-                class: "w-[420px] rounded-2xl bg-white p-6 shadow-2xl",
+                class: "w-[420px] rounded-2xl bg-surface p-6 shadow-2xl dark:ring-1 dark:ring-white/10",
                 onclick: move |e| e.stop_propagation(),
                 div { class: "text-lg font-semibold text-gray-900", "Đăng xuất" }
                 div { class: "mt-2 text-[14px] leading-relaxed text-gray-600",

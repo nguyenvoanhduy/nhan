@@ -48,6 +48,17 @@ pub enum I {
     ChevronLeft,
     ChevronRight,
     ChevronDown,
+    ChevronUp,
+    Pencil,
+    UserMinus,
+    UserCheck,
+    Sun,
+    Moon,
+    Monitor,
+    HardDrive,
+    Keyboard,
+    Phone,
+    ExternalLink,
 }
 
 #[component]
@@ -251,6 +262,67 @@ pub fn Icon(
         },
         I::ChevronDown => rsx! {
             path { d: "m6 9 6 6 6-6" }
+        },
+        I::ChevronUp => rsx! {
+            path { d: "m18 15-6-6-6 6" }
+        },
+        I::Pencil => rsx! {
+            path { d: "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" }
+            path { d: "m15 5 4 4" }
+        },
+        I::UserMinus => rsx! {
+            path { d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" }
+            circle { cx: "9", cy: "7", r: "4" }
+            path { d: "M22 11h-6" }
+        },
+        I::UserCheck => rsx! {
+            path { d: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" }
+            circle { cx: "9", cy: "7", r: "4" }
+            path { d: "m16 11 2 2 4-4" }
+        },
+        I::Sun => rsx! {
+            circle { cx: "12", cy: "12", r: "4" }
+            path { d: "M12 2v2" }
+            path { d: "M12 20v2" }
+            path { d: "m4.93 4.93 1.41 1.41" }
+            path { d: "m17.66 17.66 1.41 1.41" }
+            path { d: "M2 12h2" }
+            path { d: "M20 12h2" }
+            path { d: "m6.34 17.66-1.41 1.41" }
+            path { d: "m19.07 4.93-1.41 1.41" }
+        },
+        I::Moon => rsx! {
+            path { d: "M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" }
+        },
+        I::Monitor => rsx! {
+            rect { x: "2", y: "3", width: "20", height: "14", rx: "2" }
+            path { d: "M8 21h8" }
+            path { d: "M12 17v4" }
+        },
+        I::HardDrive => rsx! {
+            path { d: "M22 12H2" }
+            path { d: "M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" }
+            path { d: "M6 16h.01" }
+            path { d: "M10 16h.01" }
+        },
+        I::Keyboard => rsx! {
+            rect { x: "2", y: "4", width: "20", height: "16", rx: "2" }
+            path { d: "M6 8h.01" }
+            path { d: "M10 8h.01" }
+            path { d: "M14 8h.01" }
+            path { d: "M18 8h.01" }
+            path { d: "M8 12h.01" }
+            path { d: "M12 12h.01" }
+            path { d: "M16 12h.01" }
+            path { d: "M7 16h10" }
+        },
+        I::Phone => rsx! {
+            path { d: "M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" }
+        },
+        I::ExternalLink => rsx! {
+            path { d: "M15 3h6v6" }
+            path { d: "M10 14 21 3" }
+            path { d: "M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" }
         },
         I::Info => rsx! {
             circle { cx: "12", cy: "12", r: "10" }

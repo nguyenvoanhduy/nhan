@@ -2,8 +2,8 @@
 
 use shared::Timestamp;
 use shared::model::{
-    Content, Conversation, Group, Mention, Message, QuotePreview, Reaction, SendStatus, ThreadKind,
-    User,
+    Content, Conversation, FriendRequest, Group, Mention, Message, QuotePreview, Reaction,
+    SendStatus, ThreadKind, User,
 };
 use time::Duration;
 
@@ -29,6 +29,60 @@ const PEOPLE: [(&str, &str); 14] = [
     ("1014", "Đinh Công Minh"),
 ];
 
+/// Người chưa kết bạn: ba người đã gửi lời mời cho mình, và một người tìm được qua SĐT.
+const STRANGERS: [(&str, &str); 4] = [
+    ("2001", "Nguyễn Thảo Vy"),
+    ("2002", "Trịnh Khôi"),
+    ("2003", "Phan Gia Bảo"),
+    ("3001", "Lâm Khánh Linh"),
+];
+
+/// SĐT giả cho "Thêm bạn": người lạ / bạn đã có.
+pub(super) const PHONE_STRANGER: &str = "0900000001";
+pub(super) const PHONE_FRIEND: &str = "0900000002";
+pub(super) const STRANGER_ID: &str = "3001";
+pub(super) const FRIEND_BY_PHONE_ID: &str = "1001";
+
+/// Người dùng chưa là bạn (theo id).
+pub(super) fn stranger(id: &str) -> Option<User> {
+    STRANGERS
+        .iter()
+        .find(|(sid, _)| *sid == id)
+        .map(|(sid, name)| User {
+            id: (*sid).into(),
+            display_name: (*name).into(),
+            avatar_url: None,
+            phone: (*sid == STRANGER_ID).then(|| PHONE_STRANGER.into()),
+            is_friend: false,
+        })
+}
+
+/// Lời mời kết bạn đang chờ (mới nhất trước).
+pub(super) fn friend_requests(now: Timestamp) -> Vec<FriendRequest> {
+    [
+        (
+            "2001",
+            25,
+            "Chào bạn, mình là Vy — học cùng lớp tiếng Anh tối thứ 3 nè 😊",
+        ),
+        (
+            "2002",
+            6 * 60,
+            "Mình thấy bạn trong nhóm CLB Cầu lông Q.7, kết bạn nhé!",
+        ),
+        ("2003", 3 * 24 * 60, "Xin chào, mình là Bảo."),
+    ]
+    .into_iter()
+    .filter_map(|(id, mins, msg)| {
+        Some(FriendRequest {
+            user: stranger(id)?,
+            message: msg.into(),
+            received_at: now - Duration::minutes(mins),
+        })
+    })
+    .collect()
+}
+
 pub(super) struct Thread {
     /// `last_message` được tính lại từ `msgs` khi đọc.
     pub conv: Conversation,
@@ -47,6 +101,7 @@ pub(super) fn name_of(id: &str) -> Option<String> {
     }
     PEOPLE
         .iter()
+        .chain(STRANGERS.iter())
         .find(|(pid, _)| *pid == id)
         .map(|(_, n)| (*n).to_string())
 }

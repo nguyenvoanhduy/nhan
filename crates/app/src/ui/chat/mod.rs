@@ -1,11 +1,12 @@
-//! Khung chat của một hội thoại: header, danh sách tin (cuộn vô hạn lên trên), ô soạn tin,
-//! kéo-thả tệp để gửi.
+//! Khung chat của một hội thoại: header, tìm trong hội thoại, danh sách tin (cuộn vô hạn lên
+//! trên), ô soạn tin, kéo-thả tệp để gửi.
 
 mod attach;
 mod bubble;
 mod composer;
 mod content;
 mod mention;
+mod search;
 mod sticker;
 
 use dioxus::html::HasFileData;
@@ -20,12 +21,13 @@ use self::attach::{Attachment, DropOverlay};
 use self::bubble::{Bubble, Status};
 use self::composer::Composer;
 pub use self::content::ExtLink;
+use self::search::ThreadSearch;
 use super::avatar::Avatar;
 use super::format::{day_label, same_local_day};
 use super::state::{use_backend, use_convs, use_ui};
 use crate::backend::{Cursor, SharedBackend};
 use crate::icons::{I, Icon};
-use crate::util::{now_ms, sleep, window_focused};
+use crate::util::{js_str, now_ms, sleep, window_focused};
 
 const PAGE: usize = 30;
 /// Gom các tin tới liên tiếp rồi mới báo "đã xem" một lần.
@@ -35,6 +37,8 @@ const SEEN_FOCUS_POLL_MS: u32 = 1500;
 pub const SCROLL_ID: &str = "msg-scroll";
 /// Sau `dragleave` chừng này mà không có `dragover` thì coi như đã kéo ra ngoài.
 const DRAG_LEAVE_MS: u32 = 600;
+/// Nhảy tới kết quả tìm kiếm: tải thêm tối đa chừng này trang tin cũ để tìm.
+const JUMP_MAX_PAGES: usize = 10;
 /// Hai tin liên tiếp cùng người gửi cách nhau quá 5 phút thì tách nhóm.
 const GROUP_GAP_SECS: i64 = 5 * 60;
 
@@ -89,6 +93,47 @@ fn latest_incoming(list: &[Message]) -> Option<String> {
         .rev()
         .find(|m| !m.is_self && !m.recalled && m.status == SendStatus::Sent)
         .map(|m| m.id.clone())
+}
+
+/// Tải thêm một trang tin cũ hơn (đầu danh sách). `false` nếu đã hết.
+fn load_page(
+    backend: &SharedBackend,
+    thread: &str,
+    msgs: &mut Signal<Vec<Message>>,
+    has_more: &mut Signal<bool>,
+) -> bool {
+    if !*has_more.peek() {
+        return false;
+    }
+    let Some(first) = msgs.peek().first().cloned() else {
+        has_more.set(false);
+        return false;
+    };
+    let older = backend
+        .messages(thread, Some(&Cursor::from(&first)), PAGE)
+        .unwrap_or_default();
+    has_more.set(older.len() >= PAGE);
+    if older.is_empty() {
+        return false;
+    }
+    msgs.with_mut(|v| {
+        let mut all = older;
+        all.append(v);
+        *v = all;
+    });
+    true
+}
+
+/// Cuộn tới tin `id` (chờ DOM vẽ xong) và nháy sáng nó.
+fn flash_message(id: &str) {
+    let el_id = js_str(&format!("msg-{id}"));
+    let _ = document::eval(&format!(
+        "let n = 0; const go = () => {{ const el = document.getElementById({el_id}); \
+           if (!el) {{ if (n++ < 40) setTimeout(go, 50); return; }} \
+           el.scrollIntoView({{ block: 'center' }}); \
+           el.classList.remove('msg-flash'); void el.offsetWidth; el.classList.add('msg-flash'); \
+           setTimeout(() => el.classList.remove('msg-flash'), 2500); }}; go();"
+    ));
 }
 
 pub fn scroll_to_bottom() {
@@ -210,23 +255,25 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
     let mut load_older = {
         let (backend, id) = (backend.clone(), id.clone());
         move || {
-            if !*has_more.peek() {
-                return;
+            load_page(&backend, &id, &mut msgs, &mut has_more);
+        }
+    };
+    let mut searching = use_signal(|| false);
+    // Nhảy tới một tin tìm được: tải dần tin cũ (tối đa `JUMP_MAX_PAGES` trang) cho tới khi thấy.
+    let jump = {
+        let (backend, id) = (backend.clone(), id.clone());
+        move |target: Message| {
+            let mut pages = 0;
+            while !msgs.peek().iter().any(|m| m.id == target.id)
+                && pages < JUMP_MAX_PAGES
+                && load_page(&backend, &id, &mut msgs, &mut has_more)
+            {
+                pages += 1;
             }
-            let Some(first) = msgs.peek().first().cloned() else {
-                has_more.set(false);
-                return;
-            };
-            let older = backend
-                .messages(&id, Some(&Cursor::from(&first)), PAGE)
-                .unwrap_or_default();
-            has_more.set(older.len() >= PAGE);
-            if !older.is_empty() {
-                msgs.with_mut(|v| {
-                    let mut all = older;
-                    all.append(v);
-                    *v = all;
-                });
+            if msgs.peek().iter().any(|m| m.id == target.id) {
+                flash_message(&target.id);
+            } else {
+                ui.toast("Tin này quá cũ — hãy cuộn lên để tải thêm rồi thử lại");
             }
         }
     };
@@ -245,9 +292,7 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
         format!("{} đang soạn tin…", t.name)
     } else if group {
         backend
-            .groups()
-            .ok()
-            .and_then(|gs| gs.into_iter().find(|g| g.id == id))
+            .group(&id)
             .map(|g| format!("{} thành viên", g.member_count))
             .unwrap_or_else(|| "Nhóm".into())
     } else {
@@ -330,7 +375,7 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                 }
             },
 
-            header { class: "flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-white px-4",
+            header { class: "flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-surface px-4",
                 Avatar { name: title.clone(), url: avatar, group }
                 div { class: "min-w-0 flex-1",
                     div { class: "truncate text-[17px] font-semibold", "{title}" }
@@ -345,7 +390,13 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                     }
                 }
                 button {
-                    class: if pinned { "rounded-md bg-[#e5efff] p-2 text-primary" } else { header_btn },
+                    class: if searching() { "rounded-md bg-primary-soft p-2 text-primary" } else { header_btn },
+                    title: "Tìm trong hội thoại",
+                    onclick: move |_| searching.toggle(),
+                    Icon { name: I::Search }
+                }
+                button {
+                    class: if pinned { "rounded-md bg-primary-soft p-2 text-primary" } else { header_btn },
                     title: if pinned { "Bỏ ghim hội thoại" } else { "Ghim hội thoại" },
                     onclick: move |_| {
                         let backend = backend_pin.clone();
@@ -359,11 +410,15 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                     Icon { name: I::Pin }
                 }
                 button {
-                    class: if show_info() { "rounded-md bg-[#e5efff] p-2 text-primary" } else { header_btn },
+                    class: if show_info() { "rounded-md bg-primary-soft p-2 text-primary" } else { header_btn },
                     title: "Thông tin hội thoại",
                     onclick: move |_| show_info.toggle(),
                     Icon { name: I::PanelRight }
                 }
+            }
+
+            if searching() {
+                ThreadSearch { id: id.clone(), open: searching, on_jump: jump }
             }
 
             // Khung tin nhắn + lớp phủ "Thả để gửi ngay" (chỉ phủ phần này, không phủ ô soạn tin).
@@ -475,7 +530,7 @@ fn TypingRow(name: String, group: bool) -> Element {
             if group {
                 Avatar { name: name.clone(), size: 28 }
             }
-            div { class: "flex items-center gap-2 rounded-2xl border border-line bg-white px-3 py-2 text-[13px] text-gray-500 shadow-sm",
+            div { class: "flex items-center gap-2 rounded-2xl border border-line bg-surface px-3 py-2 text-[13px] text-gray-500 shadow-sm",
                 span { class: "flex gap-1",
                     span { class: "typing-dot" }
                     span { class: "typing-dot [animation-delay:150ms]" }

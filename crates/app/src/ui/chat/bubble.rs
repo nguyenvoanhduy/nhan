@@ -44,9 +44,9 @@ pub fn Bubble(
     let col = if mine { "items-end" } else { "items-start" };
     let gap = if first { "mt-3" } else { "mt-0.5" };
     let frame = if mine {
-        "bg-bubble-mine border-[#c7dcff]"
+        "bg-bubble-mine border-[#c7dcff] dark:border-[#24497c]"
     } else {
-        "bg-white border-line"
+        "bg-surface border-line"
     };
     let show_avatar = group && !mine;
     let name = msg
@@ -157,7 +157,8 @@ pub fn Bubble(
                 }
                 div { class: "flex items-center gap-1.5 {row}",
                     // Bong bóng
-                    div { class: "relative min-w-0",
+                    // `id` để "Tìm trong hội thoại" cuộn tới và nháy sáng tin này.
+                    div { id: "msg-{msg.id}", class: "relative min-w-0",
                         if bare {
                             MessageContent { msg: msg.clone(), bare: true, time: last.then(|| time.clone()) }
                         } else {
@@ -202,7 +203,7 @@ pub fn Bubble(
                             div { class: "group/react relative",
                                 ActionBtn { icon: I::SmilePlus, title: "Bày tỏ cảm xúc", onclick: move |_| {} }
                                 div { class: "absolute bottom-full left-1/2 z-20 hidden -translate-x-1/2 pb-1.5 group-hover/react:block",
-                                    div { class: "flex gap-0.5 rounded-full border border-line bg-white px-1.5 py-1 shadow-lg",
+                                    div { class: "flex gap-0.5 rounded-full border border-line bg-surface px-1.5 py-1 shadow-lg",
                                         for e in QUICK_REACTIONS {
                                             button {
                                                 key: "{e}",
@@ -219,7 +220,7 @@ pub fn Bubble(
                         if menu() {
                             div { class: "fixed inset-0 z-30", onclick: move |_| menu.set(false) }
                             div {
-                                class: "absolute bottom-full z-40 mb-1 w-48 overflow-hidden rounded-lg border border-line bg-white py-1 text-[14px] text-gray-800 shadow-xl",
+                                class: "absolute bottom-full z-40 mb-1 w-48 overflow-hidden rounded-lg border border-line bg-surface py-1 text-[14px] text-gray-800 shadow-xl",
                                 class: if mine { "right-0" } else { "left-0" },
                                 if let Some(text) = copy_text.clone() {
                                     MenuItem {
@@ -254,7 +255,7 @@ pub fn Bubble(
                         StatusLine { status: s }
                         if can_resend && s == Status::Failed {
                             button {
-                                class: "mt-1 flex items-center gap-1 rounded px-1 text-[11.5px] font-semibold text-primary hover:bg-[#e5efff]",
+                                class: "mt-1 flex items-center gap-1 rounded px-1 text-[11.5px] font-semibold text-primary hover:bg-primary-soft",
                                 title: "Gửi lại tin nhắn này",
                                 onclick: resend,
                                 Icon { name: I::Refresh, size: 12, stroke: 2.5 }
@@ -279,7 +280,7 @@ fn copy_to_clipboard(text: &str) {
 fn ActionBtn(icon: I, title: String, onclick: EventHandler<MouseEvent>) -> Element {
     rsx! {
         button {
-            class: "flex h-7 w-7 items-center justify-center rounded-full bg-white/90 text-gray-500 shadow-sm ring-1 ring-black/5 hover:bg-white hover:text-primary",
+            class: "flex h-7 w-7 items-center justify-center rounded-full bg-white/90 text-gray-500 shadow-sm ring-1 ring-black/5 hover:bg-surface hover:text-primary",
             title: "{title}",
             onclick: move |e| onclick.call(e),
             Icon { name: icon, size: 15 }
@@ -321,7 +322,7 @@ fn Reactions(msg: Message, own: Option<String>, mine: bool) -> Element {
     let total: usize = msg.reactions.iter().map(|r| r.user_ids.len()).sum();
     rsx! {
         div { class: "relative z-10 -mt-2 flex {side}",
-            div { class: "flex items-center gap-0.5 rounded-full border border-line bg-white px-1.5 py-0.5 text-[12px] shadow-sm",
+            div { class: "flex items-center gap-0.5 rounded-full border border-line bg-surface px-1.5 py-0.5 text-[12px] shadow-sm",
                 for r in msg.reactions.clone() {
                     {
                         let reacted = own.as_ref().is_some_and(|o| r.user_ids.contains(o));
@@ -331,7 +332,7 @@ fn Reactions(msg: Message, own: Option<String>, mine: bool) -> Element {
                         rsx! {
                             button {
                                 key: "{r.emoji}",
-                                class: if reacted { "rounded-full bg-[#e5efff] px-0.5" } else { "px-0.5" },
+                                class: if reacted { "rounded-full bg-primary-soft px-0.5" } else { "px-0.5" },
                                 title: if reacted { "Bỏ cảm xúc" } else { "Thả cảm xúc" },
                                 onclick: move |_| {
                                     let backend = backend.clone();

@@ -24,9 +24,22 @@ use crate::ui::format::{badge_title, preview_text};
 use crate::ui::{Phase, Ui};
 use crate::util::now_ms;
 
-/// Cài đặt (tạm, Phase 6 sẽ đưa vào màn Cài đặt): hiện nội dung tin trong thông báo hệ thống.
-/// `false` → chỉ báo "Bạn có tin nhắn mới" (riêng tư khi chia sẻ màn hình / máy dùng chung).
-pub const SHOW_PREVIEW_IN_NOTIFICATION: bool = true;
+/// Âm thanh thông báo mặc định của hệ thống (Cài đặt › Thông báo › Âm thanh).
+#[cfg(target_os = "windows")]
+const SOUND: &str = "Default"; // không đặt → toast Windows im lặng
+#[cfg(target_os = "macos")]
+const SOUND: &str = "NSUserNotificationDefaultSoundName";
+#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+const SOUND: &str = "message-new-instant";
+
+/// Thông báo không kèm âm thanh.
+fn silence(n: &mut notify_rust::Notification) {
+    // Windows / macOS: không đặt `sound_name` là im lặng.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    n.hint(notify_rust::Hint::SuppressSound(true));
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let _ = n;
+}
 
 /// Ảnh PNG của biểu tượng ứng dụng (khay hệ thống, cửa sổ).
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
@@ -69,9 +82,17 @@ fn shorten(s: &str, max: usize) -> String {
 }
 
 /// Gọi cho mỗi `AppEvent::MessageUpserted`: hiện thông báo hệ thống nếu là tin mới của người khác,
-/// hội thoại không tắt thông báo, và người dùng không đang xem đúng hội thoại đó.
+/// hội thoại không tắt thông báo, và người dùng không đang xem đúng hội thoại đó. Theo Cài đặt ›
+/// Thông báo: tắt hẳn, ẩn nội dung (chỉ "Bạn có tin nhắn mới"), có/không âm thanh.
 pub fn notify_incoming(backend: &SharedBackend, ui: Ui, m: &Message) {
     if m.is_self || m.recalled || m.status != SendStatus::Sent {
+        return;
+    }
+    let (enabled, show_preview, sound) = {
+        let s = ui.settings.peek();
+        (s.notifications, s.notification_preview, s.sound)
+    };
+    if !enabled {
         return;
     }
     if *ui.phase.peek() != Phase::Main {
@@ -114,7 +135,7 @@ pub fn notify_incoming(backend: &SharedBackend, ui: Ui, m: &Message) {
         .or_else(|| backend.user(&m.sender_id).map(|u| u.display_name))
         .unwrap_or_else(|| "Ai đó".into());
     let conv_title = conv.map(|c| c.title);
-    let (title, body) = if SHOW_PREVIEW_IN_NOTIFICATION {
+    let (title, body) = if show_preview {
         let preview = shorten(&preview_text(&m.content), BODY_MAX_CHARS);
         match m.thread_kind {
             ThreadKind::Group => (
@@ -129,11 +150,14 @@ pub fn notify_incoming(backend: &SharedBackend, ui: Ui, m: &Message) {
 
     // `show()` chặn (WinRT / D-Bus) → chạy ở luồng riêng, không làm đứng giao diện.
     std::thread::spawn(move || {
-        let res = notify_rust::Notification::new()
-            .appname("Nhắn")
-            .summary(&title)
-            .body(&body)
-            .show();
+        let mut n = notify_rust::Notification::new();
+        n.appname("Nhắn").summary(&title).body(&body);
+        if sound {
+            n.sound_name(SOUND);
+        } else {
+            silence(&mut n);
+        }
+        let res = n.show();
         if let Err(e) = res {
             log_notify_error(&e.to_string());
         }

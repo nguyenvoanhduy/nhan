@@ -1,6 +1,7 @@
 // Chụp các màn chính của bản web + MockBackend để kiểm tra bằng mắt.
 // Dùng: node flows.mjs [url] [tiền-tố] [phần]   (ảnh ở screenshots/<tiền-tố>-*.png)
-// [phần]: "core" (đăng nhập, chat, phase 4) | "media" (phase 5: ảnh/tệp/sticker/xem ảnh) | bỏ trống = tất cả.
+// [phần]: "core" (đăng nhập, chat, phase 4) | "media" (phase 5: ảnh/tệp/sticker/xem ảnh)
+//         | "phase6" (danh bạ, nhóm, tìm trong hội thoại, cài đặt, giao diện tối) | bỏ trống = tất cả.
 // Cờ dev của MockBackend nằm trong hash URL: #logged-in, #qr-wait, #qr-scanned, #qr-expired,
 // #qr-declined, #qr-error, #kicked, #offline (xem crates/app/src/backend/mock.rs).
 import { chromium } from "@playwright/test";
@@ -353,8 +354,161 @@ if (part === "all" || part === "core") {
   await shot(p, "kicked");
 }
 
+// --- Phase 6: danh bạ, thêm bạn, tạo/quản lý nhóm, tìm trong hội thoại, cài đặt, giao diện tối
+async function phase6Flow() {
+  const p = await open("#logged-in");
+  await wait(p, 1500);
+
+  // Danh bạ: bạn bè A–Z, nhóm, lời mời.
+  await p.locator("nav [title='Danh bạ']").click();
+  await wait(p, 400);
+  await shot(p, "contacts-friends");
+  await p.getByPlaceholder("Tìm bạn").fill("minh");
+  await wait(p, 200);
+  await shot(p, "contacts-friends-filter");
+  await p.getByText("Danh sách nhóm", { exact: true }).click();
+  await wait(p, 300);
+  await shot(p, "contacts-groups");
+  await p.getByText("Lời mời kết bạn", { exact: true }).click();
+  await wait(p, 300);
+  await shot(p, "contacts-requests");
+  // Bỏ qua một lời mời, đồng ý một lời mời.
+  await p.getByRole("button", { name: "Bỏ qua" }).last().click();
+  await p.getByRole("button", { name: "Đồng ý" }).first().click();
+  await wait(p, 700);
+  await shot(p, "contacts-requests-after");
+
+  // Thêm bạn: không tìm thấy / người lạ / đã là bạn.
+  await p.locator("main ~ * [title='Thêm bạn'], aside [title='Thêm bạn']").first().click();
+  await wait(p, 200);
+  const phone = p.locator("#add-friend-phone");
+  await phone.fill("0912345678");
+  await phone.press("Enter");
+  await wait(p, 800);
+  await shot(p, "add-friend-notfound");
+  await phone.fill("0900000001");
+  await phone.press("Enter");
+  await wait(p, 800);
+  await shot(p, "add-friend-found");
+  await p.getByRole("button", { name: "Kết bạn", exact: true }).click();
+  await wait(p, 200);
+  await shot(p, "add-friend-compose");
+  await p.getByRole("button", { name: "Gửi lời mời" }).click();
+  await wait(p, 700);
+  await shot(p, "add-friend-sent");
+  await phone.fill("0900000002");
+  await phone.press("Enter");
+  await wait(p, 800);
+  await shot(p, "add-friend-already");
+  await p.getByRole("dialog").getByRole("button", { name: "Huỷ" }).click();
+
+  // Tạo nhóm từ nút ở danh sách hội thoại.
+  await p.locator("nav [title='Tin nhắn']").click();
+  await wait(p, 300);
+  await p.locator("aside [title='Tạo nhóm']").click();
+  await wait(p, 200);
+  await p.getByPlaceholder("Nhập tên nhóm (không bắt buộc)").fill("Đi Đà Lạt 🌲");
+  await p.getByRole("dialog").getByText("Bố", { exact: true }).click();
+  await wait(p, 150);
+  await shot(p, "create-group-one");
+  await p.getByRole("dialog").getByText("Chị Hương", { exact: true }).click();
+  await p.getByRole("dialog").getByText("Lê Thu Hà", { exact: true }).click();
+  await wait(p, 150);
+  await shot(p, "create-group");
+  await p.getByRole("dialog").getByRole("button", { name: "Tạo nhóm" }).click();
+  await wait(p, 1200);
+  await shot(p, "create-group-done");
+
+  // Quản lý nhóm ở panel thông tin: đổi tên, thêm, xoá thành viên, rời nhóm.
+  await p.locator("[title='Đổi tên nhóm']").click();
+  const nameInput = p.getByLabel("Tên nhóm");
+  await nameInput.fill("Đà Lạt tháng 12");
+  await wait(p, 100);
+  await shot(p, "group-rename");
+  await nameInput.press("Enter");
+  await wait(p, 700);
+  await p.getByText("Thêm thành viên", { exact: true }).click();
+  await wait(p, 200);
+  await p.getByRole("dialog").getByText("Ngô Quỳnh", { exact: true }).click();
+  await shot(p, "group-add-members");
+  await p.getByRole("dialog").getByRole("button", { name: "Thêm", exact: true }).click();
+  await wait(p, 900);
+  const member = p.locator("aside .group\\/member", { hasText: "Lê Thu Hà" });
+  await member.hover();
+  await member.locator("[title='Xoá khỏi nhóm']").click();
+  await wait(p, 200);
+  await shot(p, "group-remove-confirm");
+  await p.getByRole("dialog").getByRole("button", { name: "Xoá khỏi nhóm" }).click();
+  await wait(p, 900);
+  await shot(p, "group-info");
+  await p.getByText("Rời nhóm", { exact: true }).click();
+  await wait(p, 200);
+  await shot(p, "group-leave-confirm");
+  await p.getByRole("dialog").getByRole("button", { name: "Rời nhóm" }).click();
+  await wait(p, 900);
+  await shot(p, "group-left");
+
+  // Tìm trong hội thoại → chọn kết quả cũ (phải tải thêm trang) → cuộn tới + nháy sáng.
+  await p.getByText("Nhóm Dự án Rust").first().click();
+  await wait(p, 600);
+  await p.locator("[title='Tìm trong hội thoại']").click();
+  await p.locator("#thread-search-input").fill("plan");
+  await wait(p, 300);
+  await shot(p, "search-in-chat");
+  await p.locator("#thread-search-input").fill("clippy");
+  await wait(p, 200);
+  await p.locator("[data-hit]").last().click();
+  await wait(p, 500);
+  await shot(p, "search-jump");
+
+  // Cài đặt: sáng → tối; phím gửi Ctrl+Enter.
+  await p.locator("nav [title='Cài đặt']").click();
+  await wait(p, 400);
+  await shot(p, "settings-light");
+  await p.getByRole("radio", { name: /Tối/ }).click();
+  await wait(p, 300);
+  await shot(p, "settings-dark");
+  await p.getByText("Nhấn Ctrl+Enter để gửi", { exact: true }).click();
+  await p.getByText("Dữ liệu", { exact: true }).first().click();
+  await wait(p, 500);
+  await p.getByRole("button", { name: "Xoá bộ nhớ đệm" }).click();
+  await wait(p, 1000);
+  await shot(p, "settings-dark-data");
+
+  // Giao diện tối ở các màn khác.
+  await p.locator("nav [title='Tin nhắn']").click();
+  await wait(p, 300);
+  await p.getByText("Nhóm Dự án Rust").first().click();
+  await wait(p, 600);
+  await shot(p, "dark-chat");
+  await p.locator("textarea").fill("Dòng 1");
+  await p.locator("textarea").press("Enter");
+  await p.locator("textarea").type("Dòng 2 (Ctrl+Enter để gửi)");
+  await wait(p, 200);
+  await shot(p, "dark-composer-ctrl-enter");
+  await p.locator("textarea").press("Control+Enter");
+  await wait(p, 600);
+  await p.locator("nav [title='Danh bạ']").click();
+  await wait(p, 300);
+  await shot(p, "dark-contacts");
+  await p.locator("aside [title='Thêm bạn']").click();
+  await p.locator("#add-friend-phone").fill("0900000001");
+  await p.locator("#add-friend-phone").press("Enter");
+  await wait(p, 800);
+  await shot(p, "dark-add-friend");
+
+  // Cài đặt được nhớ sau khi tải lại trang.
+  await p.reload({ waitUntil: "networkidle" });
+  await wait(p, 1500);
+  await shot(p, "dark-reload");
+}
+
 if (part === "all" || part === "media") {
   await mediaFlow();
+}
+
+if (part === "all" || part === "phase6") {
+  await phase6Flow();
 }
 
 console.log(errors.length ? `Lỗi console:\n${errors.join("\n")}` : "Không có lỗi console");

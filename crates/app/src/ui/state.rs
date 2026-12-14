@@ -1,6 +1,6 @@
 //! Trạng thái giao diện dùng chung và vòng nghe sự kiện từ backend.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use std::future::Future;
 
@@ -8,7 +8,7 @@ use dioxus::core::{Runtime, current_scope_id};
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 use shared::event::{AppEvent, ConnectionState};
-use shared::model::{Conversation, Message, ThreadKind};
+use shared::model::{Conversation, Message, Settings, ThreadKind};
 
 use super::lightbox::Gallery;
 use crate::backend::SharedBackend;
@@ -21,6 +21,22 @@ pub enum Phase {
     /// Chưa có phiên → màn QR.
     NeedQr,
     Main,
+}
+
+/// Trang chính đang hiện (chọn ở nav rail).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum View {
+    #[default]
+    Chat,
+    Contacts,
+    Settings,
+}
+
+/// Hộp thoại dùng chung (mở từ nhiều nơi).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Dialog {
+    AddFriend,
+    CreateGroup,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -52,6 +68,14 @@ pub struct Ui {
     pub forward: Signal<Option<Message>>,
     /// Bộ ảnh đang mở trong trình xem ảnh.
     pub lightbox: Signal<Option<Gallery>>,
+    /// Trang đang hiện: tin nhắn / danh bạ / cài đặt.
+    pub view: Signal<View>,
+    /// Hộp thoại "Thêm bạn" / "Tạo nhóm" đang mở.
+    pub dialog: Signal<Option<Dialog>>,
+    /// Cài đặt hiện tại (đọc từ backend lúc khởi động, lưu qua `save_settings`).
+    pub settings: Signal<Settings>,
+    /// Lời mời kết bạn đã "Bỏ qua" (chỉ ẩn trên máy, theo id người gửi).
+    pub hidden_requests: Signal<HashSet<String>>,
     seq: Signal<u64>,
     /// Scope của `App` (chủ các signal trên) — hẹn giờ chạy trong scope này.
     scope: ScopeId,
@@ -82,6 +106,10 @@ impl Default for Ui {
             toast: Signal::new(None),
             forward: Signal::new(None),
             lightbox: Signal::new(None),
+            view: Signal::new(View::Chat),
+            dialog: Signal::new(None),
+            settings: Signal::new(Settings::default()),
+            hidden_requests: Signal::new(HashSet::new()),
             seq: Signal::new(0),
             scope: current_scope_id(),
         }
@@ -129,6 +157,29 @@ impl Ui {
         self.open.set(t);
     }
 
+    /// Về trang tin nhắn và mở hội thoại `id` (từ danh bạ, kết quả tìm người, nhóm mới tạo...).
+    pub fn chat_with(mut self, backend: &SharedBackend, id: &str, kind: ThreadKind) {
+        self.view.set(View::Chat);
+        self.open_thread(
+            backend,
+            Some(OpenThread {
+                id: id.to_string(),
+                kind,
+            }),
+        );
+    }
+
+    /// Lưu cài đặt mới: cập nhật giao diện ngay, báo lỗi nếu backend không lưu được.
+    pub fn save_settings(mut self, backend: &SharedBackend, next: Settings) {
+        if *self.settings.peek() == next {
+            return;
+        }
+        self.settings.set(next.clone());
+        if let Err(e) = backend.save_settings(next) {
+            self.toast(format!("Không lưu được cài đặt: {e}"));
+        }
+    }
+
     /// Hiện thông báo lỗi ngắn trong ~3,5 giây.
     pub fn toast(self, text: impl Into<String>) {
         self.show_toast(text.into(), true);
@@ -156,6 +207,9 @@ impl Ui {
         self.open.set(None);
         self.forward.set(None);
         self.lightbox.set(None);
+        self.dialog.set(None);
+        self.view.set(View::Chat);
+        self.hidden_requests.write().clear();
         self.typing.write().clear();
         self.connection.set(ConnectionState::Connecting);
         self.phase.set(Phase::NeedQr);

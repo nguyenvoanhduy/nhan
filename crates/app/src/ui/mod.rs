@@ -8,9 +8,13 @@
 //! - `info`: panel thông tin hội thoại.
 //! - `forward`: hộp thoại chuyển tiếp tin.
 //! - `lightbox`: trình xem ảnh toàn cửa sổ.
+//! - `contacts`: trang Danh bạ (bạn bè A–Z, nhóm, lời mời kết bạn).
+//! - `people`: hộp thoại "Thêm bạn", "Tạo nhóm", chọn bạn bè, xác nhận.
+//! - `settings`: trang Cài đặt (giao diện, thông báo, soạn tin, dữ liệu, tài khoản, giới thiệu).
 
 mod avatar;
 mod chat;
+mod contacts;
 mod conv_list;
 pub mod format;
 mod forward;
@@ -18,22 +22,46 @@ mod info;
 mod lightbox;
 mod login;
 mod nav;
+mod people;
+mod settings;
 mod state;
 
 use dioxus::prelude::*;
 use shared::event::ConnectionState;
+use shared::model::Theme;
 
 pub use self::login::{LoginScreen, Splash};
 pub use self::state::{Phase, Ui, run_event_loop};
 
 use self::avatar::Logo;
 use self::chat::ChatView;
+use self::contacts::ContactsPage;
 use self::conv_list::ConversationList;
 use self::forward::ForwardDialog;
 use self::info::InfoPanel;
 use self::lightbox::Lightbox;
 use self::nav::NavRail;
-use self::state::{Convs, use_backend, use_ui};
+use self::people::{AddFriendDialog, CreateGroupDialog};
+use self::settings::SettingsPage;
+use self::state::{Convs, Dialog, View, use_backend, use_ui};
+
+/// Áp giao diện sáng / tối: lớp `.dark` trên `<html>`. "Theo hệ thống" theo
+/// `prefers-color-scheme` và tự đổi khi hệ điều hành đổi.
+pub fn apply_theme(theme: Theme) {
+    let mode = match theme {
+        Theme::System => "system",
+        Theme::Light => "light",
+        Theme::Dark => "dark",
+    };
+    let _ = document::eval(&format!(
+        "const mq = window.matchMedia('(prefers-color-scheme: dark)'); \
+         window.__nhanTheme = '{mode}'; \
+         const apply = () => {{ const m = window.__nhanTheme; \
+           document.documentElement.classList.toggle('dark', m === 'dark' || (m === 'system' && mq.matches)); }}; \
+         if (!window.__nhanThemeHooked) {{ window.__nhanThemeHooked = true; mq.addEventListener('change', apply); }} \
+         apply();"
+    ));
+}
 use crate::icons::{I, Icon};
 
 /// Bố cục chính sau khi đăng nhập: nav rail → danh sách → khung chat → panel thông tin.
@@ -48,28 +76,40 @@ pub fn MainLayout() -> Element {
     use_context_provider(|| Convs(convs));
     let open = (ui.open)();
     let show_info = (ui.show_info)();
+    let view = (ui.view)();
 
     rsx! {
-        div { class: "flex h-screen w-screen overflow-hidden bg-white text-gray-900",
+        div { class: "flex h-screen w-screen overflow-hidden bg-surface text-gray-900",
             NavRail {}
             div { class: "flex min-w-0 flex-1 flex-col",
                 ConnectionBanner {}
                 div { class: "relative flex min-h-0 flex-1",
-                    ConversationList {}
-                    match open {
-                        Some(t) => rsx! {
-                            ChatView { key: "{t.id}", id: t.id.clone(), kind: t.kind }
-                            if show_info {
-                                InfoPanel { key: "{t.id}", id: t.id.clone(), kind: t.kind }
+                    match view {
+                        View::Chat => rsx! {
+                            ConversationList {}
+                            match open {
+                                Some(t) => rsx! {
+                                    ChatView { key: "{t.id}", id: t.id.clone(), kind: t.kind }
+                                    if show_info {
+                                        InfoPanel { key: "{t.id}", id: t.id.clone(), kind: t.kind }
+                                    }
+                                },
+                                None => rsx! { Welcome {} },
                             }
                         },
-                        None => rsx! { Welcome {} },
+                        View::Contacts => rsx! { ContactsPage {} },
+                        View::Settings => rsx! { SettingsPage {} },
                     }
                 }
             }
         }
         if let Some(m) = (ui.forward)() {
             ForwardDialog { key: "{m.id}", msg: m }
+        }
+        match (ui.dialog)() {
+            Some(Dialog::AddFriend) => rsx! { AddFriendDialog {} },
+            Some(Dialog::CreateGroup) => rsx! { CreateGroupDialog {} },
+            None => rsx! {},
         }
         Lightbox {}
     }
@@ -84,7 +124,7 @@ fn Welcome() -> Element {
             div { class: "max-w-md text-[15px] leading-relaxed text-gray-500",
                 "Chọn một hội thoại ở bên trái để bắt đầu nhắn tin. Tin nhắn mới sẽ tự hiện ra ngay khi đến."
             }
-            div { class: "mt-4 flex items-center gap-2 rounded-full bg-white/70 px-4 py-2 text-[13px] text-gray-500",
+            div { class: "mt-4 flex items-center gap-2 rounded-full bg-white/70 px-4 py-2 text-[13px] text-gray-500 dark:bg-white/5",
                 Icon { name: I::Shield, size: 16, class: "text-primary" }
                 "Dữ liệu tin nhắn chỉ được lưu trên máy tính này"
             }
@@ -106,7 +146,7 @@ fn ConnectionBanner() -> Element {
     let (class, icon, text) = match state {
         ConnectionState::Online => return rsx! {},
         ConnectionState::Connecting => (
-            "bg-[#e8f3ff] text-primary",
+            "bg-[#e8f3ff] text-primary dark:bg-primary-soft dark:text-[#7fb0ff]",
             I::Spinner,
             "Đang kết nối…".to_string(),
         ),
@@ -119,12 +159,12 @@ fn ConnectionBanner() -> Element {
             ),
         ),
         ConnectionState::Offline { retry_in: None } => (
-            "bg-red-50 text-red-700",
+            "bg-red-50 text-red-700 dark:text-red-300",
             I::WifiOff,
             "Mất kết nối tới máy chủ. Kiểm tra mạng rồi thử kết nối lại.".to_string(),
         ),
         ConnectionState::Kicked => (
-            "bg-red-50 text-red-700",
+            "bg-red-50 text-red-700 dark:text-red-300",
             I::Alert,
             "Zalo Web đang mở ở nơi khác — Nhắn đã ngắt kết nối để tránh xung đột.".to_string(),
         ),
@@ -135,7 +175,7 @@ fn ConnectionBanner() -> Element {
             "{text}"
             if can_retry {
                 button {
-                    class: "ml-2 flex items-center gap-1 rounded-md border border-current/30 bg-white px-2.5 py-0.5 text-[12.5px] font-semibold hover:bg-white/70",
+                    class: "ml-2 flex items-center gap-1 rounded-md border border-current/30 bg-surface px-2.5 py-0.5 text-[12.5px] font-semibold hover:bg-white/70",
                     onclick: move |_| {
                         if let Err(e) = backend.reconnect() {
                             ui.toast(format!("Không kết nối lại được: {e}"));
@@ -163,7 +203,7 @@ pub fn Toast() -> Element {
     };
     rsx! {
         div { class: "pointer-events-none fixed inset-x-0 bottom-8 z-[60] flex justify-center",
-            div { class: "flex items-center gap-2 rounded-lg bg-gray-900/90 px-4 py-2.5 text-sm text-white shadow-lg",
+            div { class: "flex items-center gap-2 rounded-lg bg-gray-900/90 px-4 py-2.5 text-sm text-white shadow-lg dark:bg-[#3a3f47]/95 dark:ring-1 dark:ring-white/10",
                 Icon { name: icon, size: 16, class: color }
                 "{t.text}"
             }

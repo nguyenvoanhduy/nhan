@@ -113,7 +113,7 @@ pub fn LoginScreen() -> Element {
                 }
                 div { class: "mt-2 text-[15px] text-gray-600", "Nhắn tin Zalo trên máy tính — nhẹ, nhanh, mã nguồn mở" }
 
-                div { class: "mt-8 w-[400px] rounded-2xl bg-white px-8 pt-7 pb-6 shadow-[0_8px_30px_rgba(0,40,120,0.10)]",
+                div { class: "mt-8 w-[400px] rounded-2xl bg-surface px-8 pt-7 pb-6 shadow-[0_8px_30px_rgba(0,40,120,0.10)]",
                     div { class: "text-center text-[17px] font-semibold text-gray-800", "Đăng nhập bằng mã QR" }
 
                     div { class: "relative mx-auto mt-5 flex h-[248px] w-[248px] items-center justify-center rounded-xl border border-line bg-white p-2",
@@ -137,7 +137,7 @@ pub fn LoginScreen() -> Element {
                                     div { class: "flex h-14 w-14 items-center justify-center rounded-full bg-primary text-white shadow-lg",
                                         Icon { name: I::Smartphone, size: 28 }
                                     }
-                                    div { class: "rounded-full bg-white px-3 py-1 text-center text-[13px] font-medium text-gray-800 shadow-sm",
+                                    div { class: "rounded-full bg-surface px-3 py-1 text-center text-[13px] font-medium text-gray-800 shadow-sm",
                                         if let QrUi::Scanned { name, .. } = &state {
                                             if name.is_empty() { "Mở điện thoại để xác nhận" } else { "{name}" }
                                         }
@@ -194,7 +194,7 @@ pub fn LoginScreen() -> Element {
 fn Step(n: u32, text: String) -> Element {
     rsx! {
         li { class: "flex items-center gap-2.5",
-            span { class: "flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#e5efff] text-[11px] font-semibold text-primary",
+            span { class: "flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary-soft text-[11px] font-semibold text-primary",
                 "{n}"
             }
             "{text}"

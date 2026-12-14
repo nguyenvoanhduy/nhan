@@ -14,6 +14,10 @@
 //! Gửi tin chứa `/loi` để giả lập gửi lỗi ("Gửi lại" thì luôn thành công). Mỗi tin gửi thành công sẽ được "người kia" trả lời
 //! (có sự kiện đang soạn tin trước).
 //!
+//! Danh bạ (Phase 6): "Thêm bạn" theo SĐT — `0900000001` → người lạ, `0900000002` → bạn đã có,
+//! số khác → không tìm thấy. Có sẵn 3 lời mời kết bạn. Nhóm tạo/sửa/rời được (kèm tin hệ thống).
+//! Cài đặt lưu ở `localStorage` (`nhan.mock.settings`).
+//!
 //! Media (giống Core): tin "đang gửi" phát trước với URL rỗng, tải lên xong phát lại cùng id cục
 //! bộ với URL thật (`data:` URL dựng từ chính bytes), rồi `MessageConfirmed`. Chỉ jpg/png/webp
 //! gửi dạng ảnh; GIF và loại khác gửi dạng tệp. Tệp có tên chứa `loi` giả lập gửi lỗi. Sticker là mặt cười SVG (`stickers.rs`), tìm theo từ khoá không dấu.
@@ -32,8 +36,8 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::document;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use shared::model::{
-    Content, Conversation, Group, Mention, Message, OutgoingFile, QuotePreview, Reaction,
-    SendStatus, StickerInfo, ThreadKind, User,
+    Content, Conversation, FoundUser, FriendRequest, Group, Mention, Message, OutgoingFile,
+    QuotePreview, Reaction, SendStatus, Settings, StickerInfo, Theme, ThreadKind, User,
 };
 
 use self::data::{ME, ME_NAME, Thread};
@@ -41,6 +45,10 @@ use super::{AppEvent, BResult, Backend, BoxFut, ConnectionState, Cursor, QrError
 use crate::util::{data_url, fold, guess_mime, image_size, now, sleep};
 
 const SESSION_KEY: &str = "nhan.mock.session";
+const SETTINGS_KEY: &str = "nhan.mock.settings";
+/// Dung lượng giả: CSDL tin nhắn (giữ lại khi xoá cache) + cache media.
+const DB_BYTES: u64 = 12_900_000;
+const MEDIA_CACHE_BYTES: u64 = 171_300_000;
 /// Giống giới hạn của `nhan-core` (chống spam).
 const MAX_FORWARD: usize = 5;
 /// Giống giới hạn kích thước tệp của bản thật (byte).
@@ -53,9 +61,15 @@ pub struct MockBackend {
 }
 
 struct Inner {
-    users: Vec<User>,
-    groups: Vec<Group>,
+    /// Bạn bè.
+    users: RefCell<Vec<User>>,
+    groups: RefCell<Vec<Group>>,
     threads: RefCell<Vec<Thread>>,
+    requests: RefCell<Vec<FriendRequest>>,
+    /// Người mình đã gửi lời mời (đang chờ).
+    sent_requests: RefCell<Vec<String>>,
+    settings: RefCell<Settings>,
+    cache_bytes: Cell<u64>,
     open: RefCell<Option<String>>,
     senders: RefCell<Vec<UnboundedSender<AppEvent>>>,
     logged_in: Cell<bool>,
@@ -76,9 +90,13 @@ impl MockBackend {
         let seed = data::seed(now());
         Self {
             inner: Rc::new(Inner {
-                users: seed.users,
-                groups: seed.groups,
+                users: RefCell::new(seed.users),
+                groups: RefCell::new(seed.groups),
                 threads: RefCell::new(seed.threads),
+                requests: RefCell::new(data::friend_requests(now())),
+                sent_requests: RefCell::new(Vec::new()),
+                settings: RefCell::new(Settings::default()),
+                cache_bytes: Cell::new(DB_BYTES + MEDIA_CACHE_BYTES),
                 open: RefCell::new(None),
                 senders: RefCell::new(Vec::new()),
                 logged_in: Cell::new(false),
@@ -122,6 +140,115 @@ impl Inner {
             }
             t.msgs.push(msg);
         }
+    }
+
+    fn user(&self, id: &str) -> Option<User> {
+        self.users
+            .borrow()
+            .iter()
+            .find(|u| u.id == id)
+            .cloned()
+            .or_else(|| data::stranger(id))
+    }
+
+    fn is_friend(&self, id: &str) -> bool {
+        self.users.borrow().iter().any(|u| u.id == id)
+    }
+
+    /// Tạo hội thoại 1-1 rỗng nếu chưa có (nhắn cho bạn / người lạ lần đầu).
+    fn ensure_user_thread(&self, user_id: &str) {
+        if self.threads.borrow().iter().any(|t| t.conv.id == user_id) {
+            return;
+        }
+        let Some(u) = self.user(user_id) else {
+            return;
+        };
+        self.threads.borrow_mut().push(Thread {
+            conv: Conversation {
+                id: u.id,
+                kind: ThreadKind::User,
+                title: u.display_name,
+                avatar_url: u.avatar_url,
+                last_message: None,
+                unread_count: 0,
+                pinned: false,
+                muted: false,
+                last_activity: None,
+            },
+            msgs: Vec::new(),
+        });
+    }
+
+    /// Tin hệ thống (tạo nhóm, đổi tên, thêm/xoá thành viên...) — hiện giữa khung chat.
+    fn system_msg(&self, thread_id: &str, kind: ThreadKind, text: String) {
+        let n = self.next();
+        let msg = Message {
+            id: format!("s{n}"),
+            client_id: format!("cs{n}"),
+            thread_id: thread_id.to_string(),
+            thread_kind: kind,
+            sender_id: ME.into(),
+            sender_name: Some(ME_NAME.into()),
+            is_self: true,
+            content: Content::Unsupported {
+                kind: "system".into(),
+                summary: text,
+            },
+            quote: None,
+            mentions: Vec::new(),
+            reactions: Vec::new(),
+            recalled: false,
+            status: SendStatus::Sent,
+            sent_at: now(),
+        };
+        self.push(msg.clone());
+        self.emit(AppEvent::MessageUpserted(Box::new(msg)));
+    }
+
+    fn names(&self, ids: &[String]) -> String {
+        ids.iter()
+            .map(|id| data::name_of(id).unwrap_or_else(|| id.clone()))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// Sửa một nhóm (lỗi nếu không có), rồi báo danh bạ + danh sách hội thoại đổi.
+    fn with_group<R>(&self, id: &str, f: impl FnOnce(&mut Group) -> BResult<R>) -> BResult<R> {
+        let r = {
+            let mut groups = self.groups.borrow_mut();
+            let g = groups
+                .iter_mut()
+                .find(|g| g.id == id)
+                .ok_or_else(|| "Bạn không còn ở trong nhóm này".to_string())?;
+            f(g)?
+        };
+        Ok(r)
+    }
+
+    fn contacts_changed(&self) {
+        self.emit(AppEvent::ContactsChanged);
+        self.emit(AppEvent::ConversationsChanged);
+    }
+
+    fn persist_settings(&self) {
+        let s = self.settings.borrow();
+        let theme = match s.theme {
+            Theme::System => "system",
+            Theme::Light => "light",
+            Theme::Dark => "dark",
+        };
+        let b = |v: bool| if v { '1' } else { '0' };
+        let raw = format!(
+            "{theme};{}{}{}{}",
+            b(s.notifications),
+            b(s.notification_preview),
+            b(s.sound),
+            b(s.enter_to_send)
+        );
+        let _ = document::eval(&format!(
+            "localStorage.setItem('{SETTINGS_KEY}', {});",
+            crate::util::js_str(&raw)
+        ));
     }
 
     fn set_logged_in(&self, v: bool) {
@@ -203,6 +330,9 @@ impl Inner {
         quote: Option<QuotePreview>,
         mentions: Vec<Mention>,
     ) -> Message {
+        if kind == ThreadKind::User {
+            self.ensure_user_thread(thread_id);
+        }
         let n = self.next();
         let pending = Message {
             id: format!("local-{n}"),
@@ -263,6 +393,7 @@ impl Inner {
             ThreadKind::Group => {
                 let members: Vec<String> = self
                     .groups
+                    .borrow()
                     .iter()
                     .find(|g| g.id == thread_id)
                     .map(|g| g.member_ids.iter().filter(|m| *m != ME).cloned().collect())
@@ -314,7 +445,8 @@ impl Backend for MockBackend {
         let inner = self.inner.clone();
         Box::pin(async move {
             let env = document::eval(&format!(
-                "return [location.hash || '', localStorage.getItem('{SESSION_KEY}') || ''];"
+                "return [location.hash || '', localStorage.getItem('{SESSION_KEY}') || '', \
+                 localStorage.getItem('{SETTINGS_KEY}') || ''];"
             ))
             .join::<Vec<String>>()
             .await
@@ -322,6 +454,9 @@ impl Backend for MockBackend {
             let hash = env.first().cloned().unwrap_or_default();
             let saved = env.get(1).is_some_and(|s| s == "1");
             *inner.flags.borrow_mut() = hash;
+            if let Some(s) = env.get(2).and_then(|raw| parse_settings(raw)) {
+                *inner.settings.borrow_mut() = s;
+            }
             sleep(600).await; // để thấy màn chờ
             let ok = saved || inner.flag("logged-in");
             if ok {
@@ -441,15 +576,15 @@ impl Backend for MockBackend {
                 is_friend: false,
             });
         }
-        self.inner.users.iter().find(|u| u.id == id).cloned()
+        self.inner.user(id)
     }
 
     fn friends(&self) -> BResult<Vec<User>> {
-        Ok(self.inner.users.clone())
+        Ok(self.inner.users.borrow().clone())
     }
 
     fn groups(&self) -> BResult<Vec<Group>> {
-        Ok(self.inner.groups.clone())
+        Ok(self.inner.groups.borrow().clone())
     }
 
     fn search(&self, query: &str, limit: usize) -> BResult<Vec<Message>> {
@@ -461,19 +596,7 @@ impl Backend for MockBackend {
         let mut hits: Vec<Message> = threads
             .iter()
             .flat_map(|t| t.msgs.iter())
-            .filter(|m| !m.recalled)
-            .filter(|m| {
-                let hay = match &m.content {
-                    Content::Text { text } => text.as_str(),
-                    Content::Image { caption, .. } | Content::Video { caption, .. } => {
-                        caption.as_deref().unwrap_or("")
-                    }
-                    Content::File { name, .. } => name.as_str(),
-                    Content::Link { title, url, .. } => title.as_deref().unwrap_or(url),
-                    _ => "",
-                };
-                fold(hay).contains(&q)
-            })
+            .filter(|m| !m.recalled && fold(haystack(m)).contains(&q))
             .cloned()
             .collect();
         hits.sort_by_key(|m| std::cmp::Reverse(m.sent_at));
@@ -806,6 +929,313 @@ impl Backend for MockBackend {
         })
     }
 
+    // ------------------------------------------------------------ Phase 6
+
+    fn find_user(&self, phone: &str) -> BoxFut<'_, BResult<Option<FoundUser>>> {
+        let inner = self.inner.clone();
+        let digits: String = phone.chars().filter(char::is_ascii_digit).collect();
+        Box::pin(async move {
+            // +84 / 84xxxxxxxxx → 0xxxxxxxxx
+            let local = match digits.strip_prefix("84") {
+                Some(rest) if digits.len() == 11 => format!("0{rest}"),
+                _ => digits,
+            };
+            if local.len() < 9 {
+                return Err("Số điện thoại không hợp lệ".into());
+            }
+            sleep(500).await; // giả lập mạng
+            let id = match local.as_str() {
+                data::PHONE_STRANGER => data::STRANGER_ID,
+                data::PHONE_FRIEND => data::FRIEND_BY_PHONE_ID,
+                _ => return Ok(None),
+            };
+            Ok(inner.user(id).map(|user| FoundUser {
+                is_friend: inner.is_friend(id),
+                request_sent: inner.sent_requests.borrow().iter().any(|s| s == id),
+                user,
+            }))
+        })
+    }
+
+    fn send_friend_request(&self, user_id: &str, message: &str) -> BoxFut<'_, BResult<()>> {
+        let inner = self.inner.clone();
+        let (user_id, empty) = (user_id.to_string(), message.trim().is_empty());
+        Box::pin(async move {
+            sleep(400).await;
+            if empty {
+                return Err("Hãy nhập lời nhắn kèm lời mời".into());
+            }
+            if inner.is_friend(&user_id) {
+                return Err("Hai bạn đã là bạn bè".into());
+            }
+            let mut sent = inner.sent_requests.borrow_mut();
+            if !sent.contains(&user_id) {
+                sent.push(user_id);
+            }
+            Ok(())
+        })
+    }
+
+    fn accept_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let inner = self.inner.clone();
+        let user_id = user_id.to_string();
+        Box::pin(async move {
+            sleep(350).await;
+            let req = {
+                let mut reqs = inner.requests.borrow_mut();
+                let i = reqs
+                    .iter()
+                    .position(|r| r.user.id == user_id)
+                    .ok_or_else(|| "Lời mời không còn hiệu lực".to_string())?;
+                reqs.remove(i)
+            };
+            let name = req.user.display_name.clone();
+            inner.users.borrow_mut().push(User {
+                is_friend: true,
+                ..req.user
+            });
+            inner.ensure_user_thread(&user_id);
+            inner.system_msg(
+                &user_id,
+                ThreadKind::User,
+                format!("Bạn và {name} đã trở thành bạn bè"),
+            );
+            inner.contacts_changed();
+            Ok(())
+        })
+    }
+
+    fn friend_requests(&self) -> Vec<FriendRequest> {
+        self.inner.requests.borrow().clone()
+    }
+
+    fn group(&self, group_id: &str) -> Option<Group> {
+        self.inner
+            .groups
+            .borrow()
+            .iter()
+            .find(|g| g.id == group_id)
+            .cloned()
+    }
+
+    fn create_group(
+        &self,
+        name: Option<String>,
+        member_ids: Vec<String>,
+    ) -> BoxFut<'_, BResult<String>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            let mut members: Vec<String> = Vec::new();
+            for id in member_ids {
+                if id != ME && !members.contains(&id) {
+                    members.push(id);
+                }
+            }
+            if members.len() < 2 {
+                return Err("Cần chọn ít nhất 2 người bạn để tạo nhóm".into());
+            }
+            if let Some(id) = members.iter().find(|id| !inner.is_friend(id)) {
+                return Err(format!(
+                    "{} chưa là bạn bè",
+                    inner.names(std::slice::from_ref(id))
+                ));
+            }
+            sleep(600).await;
+            let n = inner.next();
+            let id = format!("95{n:03}");
+            let title = name
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| {
+                    let mut all = vec![ME.to_string()];
+                    all.extend(members.iter().take(2).cloned());
+                    inner.names(&all)
+                });
+            let mut member_ids = vec![ME.to_string()];
+            member_ids.extend(members.iter().cloned());
+            inner.groups.borrow_mut().push(Group {
+                id: id.clone(),
+                name: title.clone(),
+                avatar_url: None,
+                creator_id: Some(ME.into()),
+                admin_ids: vec![ME.into()],
+                member_count: member_ids.len() as u32,
+                member_ids,
+            });
+            inner.threads.borrow_mut().push(Thread {
+                conv: Conversation {
+                    id: id.clone(),
+                    kind: ThreadKind::Group,
+                    title,
+                    avatar_url: None,
+                    last_message: None,
+                    unread_count: 0,
+                    pinned: false,
+                    muted: false,
+                    last_activity: None,
+                },
+                msgs: Vec::new(),
+            });
+            inner.system_msg(
+                &id,
+                ThreadKind::Group,
+                format!("Bạn đã tạo nhóm với {}", inner.names(&members)),
+            );
+            inner.contacts_changed();
+            Ok(id)
+        })
+    }
+
+    fn add_group_members(&self, group_id: &str, user_ids: Vec<String>) -> BoxFut<'_, BResult<()>> {
+        let inner = self.inner.clone();
+        let group_id = group_id.to_string();
+        Box::pin(async move {
+            sleep(400).await;
+            let added = inner.with_group(&group_id, |g| {
+                let new: Vec<String> = user_ids
+                    .into_iter()
+                    .filter(|id| !g.member_ids.contains(id))
+                    .collect();
+                if new.is_empty() {
+                    return Err("Những người này đã ở trong nhóm".into());
+                }
+                g.member_ids.extend(new.iter().cloned());
+                g.member_count += new.len() as u32;
+                Ok(new)
+            })?;
+            inner.system_msg(
+                &group_id,
+                ThreadKind::Group,
+                format!("Bạn đã thêm {} vào nhóm", inner.names(&added)),
+            );
+            inner.contacts_changed();
+            Ok(())
+        })
+    }
+
+    fn remove_group_member(&self, group_id: &str, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let inner = self.inner.clone();
+        let (group_id, user_id) = (group_id.to_string(), user_id.to_string());
+        Box::pin(async move {
+            if user_id == ME {
+                return Err("Dùng “Rời nhóm” để tự rời khỏi nhóm".into());
+            }
+            sleep(400).await;
+            inner.with_group(&group_id, |g| {
+                let i = g
+                    .member_ids
+                    .iter()
+                    .position(|m| *m == user_id)
+                    .ok_or_else(|| "Người này không còn trong nhóm".to_string())?;
+                g.member_ids.remove(i);
+                g.admin_ids.retain(|a| *a != user_id);
+                g.member_count = g.member_count.saturating_sub(1);
+                Ok(())
+            })?;
+            inner.system_msg(
+                &group_id,
+                ThreadKind::Group,
+                format!("Bạn đã xoá {} khỏi nhóm", inner.names(&[user_id])),
+            );
+            inner.contacts_changed();
+            Ok(())
+        })
+    }
+
+    fn rename_group(&self, group_id: &str, name: &str) -> BoxFut<'_, BResult<()>> {
+        let inner = self.inner.clone();
+        let (group_id, name) = (group_id.to_string(), name.trim().to_string());
+        Box::pin(async move {
+            if name.is_empty() {
+                return Err("Tên nhóm không được để trống".into());
+            }
+            sleep(300).await;
+            inner.with_group(&group_id, |g| {
+                g.name = name.clone();
+                Ok(())
+            })?;
+            if let Some(t) = inner
+                .threads
+                .borrow_mut()
+                .iter_mut()
+                .find(|t| t.conv.id == group_id)
+            {
+                t.conv.title = name.clone();
+            }
+            inner.system_msg(
+                &group_id,
+                ThreadKind::Group,
+                format!("Bạn đã đổi tên nhóm thành “{name}”"),
+            );
+            inner.contacts_changed();
+            Ok(())
+        })
+    }
+
+    fn leave_group(&self, group_id: &str) -> BoxFut<'_, BResult<()>> {
+        let inner = self.inner.clone();
+        let group_id = group_id.to_string();
+        Box::pin(async move {
+            sleep(400).await;
+            let existed = {
+                let mut groups = inner.groups.borrow_mut();
+                let before = groups.len();
+                groups.retain(|g| g.id != group_id);
+                groups.len() != before
+            };
+            if !existed {
+                return Err("Bạn không còn ở trong nhóm này".into());
+            }
+            inner.threads.borrow_mut().retain(|t| t.conv.id != group_id);
+            if inner.open.borrow().as_deref() == Some(group_id.as_str()) {
+                inner.open.borrow_mut().take();
+            }
+            inner.contacts_changed();
+            Ok(())
+        })
+    }
+
+    fn search_in(&self, thread_id: &str, query: &str, limit: usize) -> BResult<Vec<Message>> {
+        let q = fold(query.trim());
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let threads = self.inner.threads.borrow();
+        let Some(t) = threads.iter().find(|t| t.conv.id == thread_id) else {
+            return Ok(Vec::new());
+        };
+        Ok(t.msgs
+            .iter()
+            .rev()
+            .filter(|m| !m.recalled && fold(haystack(m)).contains(&q))
+            .take(limit)
+            .cloned()
+            .collect())
+    }
+
+    fn settings(&self) -> Settings {
+        self.inner.settings.borrow().clone()
+    }
+
+    fn save_settings(&self, settings: Settings) -> BResult<()> {
+        *self.inner.settings.borrow_mut() = settings;
+        self.inner.persist_settings();
+        Ok(())
+    }
+
+    fn cache_size(&self) -> u64 {
+        self.inner.cache_bytes.get()
+    }
+
+    fn clear_cache(&self) -> BoxFut<'_, BResult<()>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            sleep(700).await;
+            inner.cache_bytes.set(DB_BYTES);
+            Ok(())
+        })
+    }
+
     fn forward_text(
         &self,
         msg: Message,
@@ -856,6 +1286,40 @@ impl Backend for MockBackend {
             Ok(ok)
         })
     }
+}
+
+/// Phần chữ của tin dùng để tìm kiếm.
+fn haystack(m: &Message) -> &str {
+    match &m.content {
+        Content::Text { text } => text.as_str(),
+        Content::Image { caption, .. } | Content::Video { caption, .. } => {
+            caption.as_deref().unwrap_or("")
+        }
+        Content::File { name, .. } => name.as_str(),
+        Content::Link { title, url, .. } => title.as_deref().unwrap_or(url),
+        _ => "",
+    }
+}
+
+/// Đọc cài đặt đã lưu: `"<theme>;<4 cờ 0/1>"` (xem `persist_settings`).
+fn parse_settings(raw: &str) -> Option<Settings> {
+    let (theme, flags) = raw.split_once(';')?;
+    let theme = match theme {
+        "light" => Theme::Light,
+        "dark" => Theme::Dark,
+        _ => Theme::System,
+    };
+    let f: Vec<bool> = flags.chars().map(|c| c == '1').collect();
+    if f.len() != 4 {
+        return None;
+    }
+    Some(Settings {
+        theme,
+        notifications: f[0],
+        notification_preview: f[1],
+        sound: f[2],
+        enter_to_send: f[3],
+    })
 }
 
 /// Nội dung tin cho một tệp gửi đi: ảnh jpg/png/webp → `Image` (xem bằng `data:` URL), còn lại

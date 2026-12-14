@@ -223,7 +223,7 @@ pub fn AttachTray(tray: Signal<Vec<Attachment>>) -> Element {
                             div { key: "{key}", class: "group/att relative shrink-0", title: "{name}",
                                 if let Some(src) = a.preview.clone() {
                                     img {
-                                        class: "h-[72px] w-[72px] rounded-lg border border-line bg-white object-cover",
+                                        class: "h-[72px] w-[72px] rounded-lg border border-line bg-surface object-cover",
                                         src: "{src}",
                                         alt: "{name}",
                                     }
@@ -255,7 +255,7 @@ fn FileChip(name: String, size: u64) -> Element {
         ext
     };
     rsx! {
-        div { class: "flex h-[72px] w-[200px] items-center gap-2.5 rounded-lg border border-line bg-white px-2.5",
+        div { class: "flex h-[72px] w-[200px] items-center gap-2.5 rounded-lg border border-line bg-surface px-2.5",
             div { class: "flex h-10 w-8 shrink-0 items-end justify-center rounded pb-1 text-[9px] font-bold text-white", style: "background:{color}",
                 "{label}"
             }
@@ -300,7 +300,7 @@ pub fn DropOverlay(compose: bool) -> Element {
     rsx! {
         div { class: "pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-primary/10 {pad} backdrop-blur-[1px]",
             div { class: "flex h-full w-full flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-white/80 text-primary",
-                span { class: "flex h-16 w-16 items-center justify-center rounded-full bg-[#e5efff]",
+                span { class: "flex h-16 w-16 items-center justify-center rounded-full bg-primary-soft",
                     Icon { name: I::Paperclip, size: 30 }
                 }
                 div { class: "text-[18px] font-semibold", "{headline}" }

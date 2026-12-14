@@ -39,6 +39,17 @@ fn App() -> Element {
         backend::default_backend()
     });
     let ui = use_context_provider(Ui::default);
+    // Cài đặt đọc được ngay (giao diện sáng/tối cho cả màn chờ); đọc lại sau khi khôi phục phiên.
+    use_hook({
+        let backend = backend.clone();
+        move || {
+            let mut settings = ui.settings;
+            settings.set(backend.settings());
+        }
+    });
+    // Áp giao diện sáng / tối (lớp `.dark` trên <html>); "Theo hệ thống" theo dõi
+    // `prefers-color-scheme` ngay trong JS.
+    use_effect(move || ui::apply_theme((ui.settings)().theme));
 
     // Vòng nghe sự kiện toàn cục (đăng ký trước khi khôi phục phiên để không lỡ sự kiện).
     use_future({
@@ -58,6 +69,8 @@ fn App() -> Element {
                 let mut phase = ui.phase;
                 util::app_log("restore: bắt đầu");
                 let res = backend.restore().await;
+                let mut settings = ui.settings;
+                settings.set(backend.settings());
                 util::app_log(&match &res {
                     Ok(v) => format!("restore: Ok({v})"),
                     Err(e) => format!("restore: Err({e})"),
@@ -94,7 +107,7 @@ fn App() -> Element {
         document::Link { rel: "icon", href: ICON }
         document::Title { "{title}" }
         document::Stylesheet { href: TAILWIND_CSS }
-        div { class: "h-screen w-screen overflow-hidden bg-white font-sans text-gray-900 antialiased",
+        div { class: "h-screen w-screen overflow-hidden bg-surface font-sans text-gray-900 antialiased",
             match (ui.phase)() {
                 Phase::Restoring => rsx! { Splash {} },
                 Phase::NeedQr => rsx! { LoginScreen {} },

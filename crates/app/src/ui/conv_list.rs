@@ -5,13 +5,14 @@ use shared::model::{Conversation, Message, ThreadKind, User};
 
 use super::avatar::Avatar;
 use super::format::{conversation_preview, list_time, preview_text};
-use super::state::{OpenThread, use_backend, use_convs, use_ui};
+use super::state::{Dialog, OpenThread, use_backend, use_convs, use_ui};
 use crate::icons::{I, Icon};
 use crate::util::fold;
 
 #[component]
 pub fn ConversationList() -> Element {
     let convs = use_convs();
+    let mut dialog = use_ui().dialog;
     let mut query = use_signal(String::new);
     let mut only_unread = use_signal(|| false);
     // Menu ngữ cảnh đang mở: (thread id, toạ độ y tương đối) — chỉ một menu một lúc.
@@ -34,9 +35,9 @@ pub fn ConversationList() -> Element {
     };
 
     rsx! {
-        aside { class: "flex w-[344px] shrink-0 flex-col border-r border-line bg-white",
+        aside { class: "flex w-[344px] shrink-0 flex-col border-r border-line bg-surface",
             div { class: "flex items-center gap-2 px-4 pt-4 pb-3",
-                div { class: "flex h-8 flex-1 items-center gap-2 rounded-md bg-gray-100 px-2 text-gray-500 focus-within:bg-white focus-within:ring-1 focus-within:ring-primary",
+                div { class: "flex h-8 flex-1 items-center gap-2 rounded-md bg-gray-100 px-2 text-gray-500 focus-within:bg-surface focus-within:ring-1 focus-within:ring-primary",
                     Icon { name: I::Search, size: 16 }
                     input {
                         class: "w-full bg-transparent text-[14px] text-gray-900 outline-none placeholder:text-gray-500",
@@ -58,10 +59,16 @@ pub fn ConversationList() -> Element {
                         }
                     }
                 }
-                button { class: "cursor-not-allowed rounded-md p-1.5 text-gray-400", title: "Thêm bạn (sắp có)",
+                button {
+                    class: "rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-primary",
+                    title: "Thêm bạn",
+                    onclick: move |_| dialog.set(Some(Dialog::AddFriend)),
                     Icon { name: I::UserPlus, size: 18 }
                 }
-                button { class: "cursor-not-allowed rounded-md p-1.5 text-gray-400", title: "Tạo nhóm (sắp có)",
+                button {
+                    class: "rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-primary",
+                    title: "Tạo nhóm",
+                    onclick: move |_| dialog.set(Some(Dialog::CreateGroup)),
                     Icon { name: I::UsersPlus, size: 18 }
                 }
             }
@@ -98,7 +105,7 @@ fn ConversationItem(conv: Conversation, menu: Signal<Option<String>>) -> Element
     let unread = conv.unread_count;
 
     let bg = if active {
-        "bg-[#e5efff]"
+        "bg-primary-soft"
     } else {
         "hover:bg-gray-100"
     };
@@ -248,7 +255,7 @@ fn ConversationItem(conv: Conversation, menu: Signal<Option<String>>) -> Element
                     },
                 }
                 div {
-                    class: "absolute top-9 right-3 z-50 w-52 overflow-hidden rounded-lg border border-line bg-white py-1 shadow-xl",
+                    class: "absolute top-9 right-3 z-50 w-52 overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-xl",
                     onclick: move |e| e.stop_propagation(),
                     button {
                         class: "flex w-full items-center gap-3 px-3 py-2 text-left text-[14px] text-gray-800 hover:bg-gray-100",
@@ -383,7 +390,11 @@ fn SearchResults(query: String, on_pick: EventHandler<()>) -> Element {
 
 /// Tô đậm đoạn khớp (so khớp không dấu).
 #[component]
-fn Highlight(text: String, query: String) -> Element {
+pub(super) fn Highlight(
+    text: String,
+    query: String,
+    #[props(default = "font-semibold text-gray-900".to_string())] mark: String,
+) -> Element {
     let folded: Vec<char> = fold(&text).chars().collect();
     let chars: Vec<char> = text.chars().collect();
     let q: Vec<char> = fold(&query).chars().collect();
@@ -400,7 +411,7 @@ fn Highlight(text: String, query: String) -> Element {
             let after: String = chars[p + q.len()..].iter().collect();
             rsx! {
                 "{before}"
-                span { class: "font-semibold text-gray-900", "{hit}" }
+                span { class: "{mark}", "{hit}" }
                 "{after}"
             }
         }

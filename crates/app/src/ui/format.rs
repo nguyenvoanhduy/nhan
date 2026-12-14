@@ -3,7 +3,7 @@
 use shared::Timestamp;
 use shared::model::{Content, Conversation, Message, ThreadKind};
 
-use crate::util::{local, now};
+use crate::util::{fold, local, now};
 
 /// Mô tả ngắn một nội dung (dùng cho danh sách hội thoại, trích dẫn, kết quả tìm kiếm).
 pub fn preview_text(content: &Content) -> String {
@@ -172,6 +172,21 @@ pub fn domain(url: &str) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
+/// Khoá sắp xếp tên kiểu danh bạ: không dấu trước (để "Đức" nằm cạnh "Dũng"), có dấu sau để
+/// thứ tự ổn định.
+pub fn name_sort_key(name: &str) -> (String, String) {
+    (fold(name.trim()), name.trim().to_lowercase())
+}
+
+/// Chữ cái đầu mục A–Z của danh bạ ("Đỗ Lan" → 'D'); không phải chữ cái → '#'.
+pub fn index_letter(name: &str) -> char {
+    fold(name.trim())
+        .chars()
+        .next()
+        .filter(char::is_ascii_alphabetic)
+        .map_or('#', |c| c.to_ascii_uppercase())
+}
+
 /// Tiêu đề cửa sổ (và tooltip khay) theo số tin chưa đọc: `Nhắn (N)`.
 pub fn badge_title(unread: u32) -> String {
     match unread {
@@ -190,6 +205,17 @@ mod tests {
         assert_eq!(badge_title(0), "Nhắn");
         assert_eq!(badge_title(7), "Nhắn (7)");
         assert_eq!(badge_title(150), "Nhắn (99+)");
+    }
+
+    #[test]
+    fn contact_index_and_order() {
+        assert_eq!(index_letter("Đỗ Ngọc Lan"), 'D');
+        assert_eq!(index_letter("  ánh"), 'A');
+        assert_eq!(index_letter("123"), '#');
+        assert_eq!(index_letter("😀 Vui"), '#');
+        let mut names = vec!["Đức", "Bảo", "Dũng", "An", "Ánh"];
+        names.sort_by_key(|n| name_sort_key(n));
+        assert_eq!(names, ["An", "Ánh", "Bảo", "Đức", "Dũng"]);
     }
 
     #[test]

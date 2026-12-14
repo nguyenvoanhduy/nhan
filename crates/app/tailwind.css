@@ -1,12 +1,20 @@
 @import "tailwindcss";
 @source "./src/**/*.{rs,html,css}";
 
+/* Chế độ tối theo lớp `.dark` trên <html> (đặt từ Cài đặt › Giao diện; "Theo hệ thống" dùng
+   prefers-color-scheme). */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --color-primary: #0068ff;
   --color-primary-dark: #0055d4;
   --color-bubble-mine: #e5efff;
   --color-chat-bg: #eef0f1;
   --color-line: #e5e7eb;
+  /* Nền các vùng chính (danh sách, header, panel, hộp thoại). */
+  --color-surface: #ffffff;
+  /* Nền xanh nhạt cho mục đang chọn / nút đang bật. */
+  --color-primary-soft: #e5efff;
   --font-sans: "Be Vietnam Pro", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 
@@ -17,6 +25,41 @@ html, body, #main {
 }
 
 button:not(:disabled) { cursor: pointer; }
+
+/* Bảng màu tối: đổi các biến màu nền/viền và đảo thang xám (chữ, hover, nền phụ) để mọi
+   lớp `bg-gray-*` / `text-gray-*` có sẵn tự hợp với nền tối. */
+.dark {
+  color-scheme: dark;
+  --color-surface: #1d2025;
+  --color-chat-bg: #131518;
+  --color-line: #2d3239;
+  --color-bubble-mine: #18375f;
+  --color-primary-soft: #1a3254;
+  --color-gray-50: #23272d;
+  --color-gray-100: #2a2e35;
+  --color-gray-200: #353a42;
+  --color-gray-300: #4a5059;
+  --color-gray-400: #6c737d;
+  --color-gray-500: #8e96a1;
+  --color-gray-600: #a8afb9;
+  --color-gray-700: #c1c7cf;
+  --color-gray-800: #d9dde3;
+  --color-gray-900: #eceef2;
+  --color-red-50: #3a1d20;
+  --color-amber-50: #3a2f18;
+  --color-amber-800: #f3cf7a;
+}
+.dark .scroll-thin::-webkit-scrollbar-thumb { background: #454b54; }
+
+/* Nháy sáng tin nhắn khi nhảy tới từ "Tìm trong hội thoại". */
+.msg-flash {
+  animation: msg-flash 2.4s ease-out;
+  border-radius: 10px;
+}
+@keyframes msg-flash {
+  0%, 55% { box-shadow: 0 0 0 3px #ffb020; }
+  100% { box-shadow: 0 0 0 3px transparent; }
+}
 
 .scroll-thin::-webkit-scrollbar { width: 6px; }
 .scroll-thin::-webkit-scrollbar-thumb { background: #c4c8cc; border-radius: 3px; }
