@@ -61,7 +61,7 @@ pub(super) fn quote_of(m: &Message) -> QuotePreview {
     }
 }
 
-fn svg_url(svg: &str) -> String {
+pub(super) fn svg_url(svg: &str) -> String {
     format!(
         "data:image/svg+xml;charset=utf-8,{}",
         svg.replace('#', "%23")

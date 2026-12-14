@@ -45,6 +45,9 @@ pub enum I {
     Sticker,
     Info,
     Users,
+    ChevronLeft,
+    ChevronRight,
+    ChevronDown,
 }
 
 #[component]
@@ -239,6 +242,15 @@ pub fn Icon(
             path { d: "M8 13h.01" }
             path { d: "M16 13h.01" }
             path { d: "M10 16s.8 1 2 1c1.3 0 2-1 2-1" }
+        },
+        I::ChevronLeft => rsx! {
+            path { d: "m15 18-6-6 6-6" }
+        },
+        I::ChevronRight => rsx! {
+            path { d: "m9 18 6-6-6-6" }
+        },
+        I::ChevronDown => rsx! {
+            path { d: "m6 9 6 6 6-6" }
         },
         I::Info => rsx! {
             circle { cx: "12", cy: "12", r: "10" }

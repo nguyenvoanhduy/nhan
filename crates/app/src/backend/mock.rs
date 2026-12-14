@@ -13,11 +13,16 @@
 //!
 //! Gửi tin chứa `/loi` để giả lập gửi lỗi ("Gửi lại" thì luôn thành công). Mỗi tin gửi thành công sẽ được "người kia" trả lời
 //! (có sự kiện đang soạn tin trước).
+//!
+//! Media (giống Core): tin "đang gửi" phát trước với URL rỗng, tải lên xong phát lại cùng id cục
+//! bộ với URL thật (`data:` URL dựng từ chính bytes), rồi `MessageConfirmed`. Chỉ jpg/png/webp
+//! gửi dạng ảnh; GIF và loại khác gửi dạng tệp. Tệp có tên chứa `loi` giả lập gửi lỗi. Sticker là mặt cười SVG (`stickers.rs`), tìm theo từ khoá không dấu.
 
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
 mod data;
 mod qr;
+mod stickers;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -27,17 +32,21 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::document;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use shared::model::{
-    Content, Conversation, Group, Mention, Message, QuotePreview, Reaction, SendStatus, ThreadKind,
-    User,
+    Content, Conversation, Group, Mention, Message, OutgoingFile, QuotePreview, Reaction,
+    SendStatus, StickerInfo, ThreadKind, User,
 };
 
 use self::data::{ME, ME_NAME, Thread};
 use super::{AppEvent, BResult, Backend, BoxFut, ConnectionState, Cursor, QrError, QrStatus};
-use crate::util::{fold, now, sleep};
+use crate::util::{data_url, fold, guess_mime, image_size, now, sleep};
 
 const SESSION_KEY: &str = "nhan.mock.session";
 /// Giống giới hạn của `nhan-core` (chống spam).
 const MAX_FORWARD: usize = 5;
+/// Giống giới hạn kích thước tệp của bản thật (byte).
+const MAX_FILE_BYTES: usize = 100 * 1024 * 1024;
+/// Tệp lớn hơn thế này không nhúng thành `data:` URL (giả lập "đã tải lên" bằng URL giả).
+const MAX_INLINE_BYTES: usize = 8 * 1024 * 1024;
 
 pub struct MockBackend {
     inner: Rc<Inner>,
@@ -167,17 +176,43 @@ impl Inner {
         mentions: Vec<Mention>,
         may_fail: bool,
     ) -> BResult<Message> {
+        let pending = self.push_pending(
+            &thread_id,
+            kind,
+            Content::Text { text: text.clone() },
+            quote,
+            mentions,
+        );
+        sleep(450).await;
+
+        if may_fail && text.contains("/loi") {
+            self.fail(&pending);
+            return Err("Không gửi được tin nhắn (giả lập lỗi mạng)".into());
+        }
+        let sent = self.confirm(&pending)?;
+        spawn_forever(self.clone().auto_reply(thread_id, kind, text));
+        Ok(sent)
+    }
+
+    /// Thêm tin "đang gửi" của mình và báo cho giao diện.
+    fn push_pending(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        content: Content,
+        quote: Option<QuotePreview>,
+        mentions: Vec<Mention>,
+    ) -> Message {
         let n = self.next();
-        let local_id = format!("local-{n}");
         let pending = Message {
-            id: local_id.clone(),
+            id: format!("local-{n}"),
             client_id: format!("cl{n}"),
-            thread_id: thread_id.clone(),
+            thread_id: thread_id.to_string(),
             thread_kind: kind,
             sender_id: ME.into(),
             sender_name: Some(ME_NAME.into()),
             is_self: true,
-            content: Content::Text { text: text.clone() },
+            content,
             quote,
             mentions,
             reactions: Vec::new(),
@@ -186,34 +221,37 @@ impl Inner {
             sent_at: now(),
         };
         self.push(pending.clone());
-        self.emit(AppEvent::MessageUpserted(Box::new(pending)));
+        self.emit(AppEvent::MessageUpserted(Box::new(pending.clone())));
         self.emit(AppEvent::ConversationsChanged);
-        sleep(450).await;
+        pending
+    }
 
-        if may_fail && text.contains("/loi") {
-            let failed = self.with_msg(&thread_id, &local_id, |m| {
-                m.status = SendStatus::Failed;
-                m.clone()
-            });
-            if let Some(m) = failed {
-                self.emit(AppEvent::MessageUpserted(Box::new(m)));
-            }
-            return Err("Không gửi được tin nhắn (giả lập lỗi mạng)".into());
+    /// Tin "đang gửi" → lỗi.
+    fn fail(&self, pending: &Message) {
+        let failed = self.with_msg(&pending.thread_id, &pending.id, |m| {
+            m.status = SendStatus::Failed;
+            m.clone()
+        });
+        if let Some(m) = failed {
+            self.emit(AppEvent::MessageUpserted(Box::new(m)));
         }
+    }
 
+    /// Tin "đang gửi" → đã gửi (đổi sang id "máy chủ").
+    fn confirm(&self, pending: &Message) -> BResult<Message> {
+        let server_id = pending.id.replace("local-", "m");
         let sent = self
-            .with_msg(&thread_id, &local_id, |m| {
-                m.id = format!("m{n}");
+            .with_msg(&pending.thread_id, &pending.id, |m| {
+                m.id = server_id;
                 m.status = SendStatus::Sent;
                 m.clone()
             })
             .ok_or_else(|| "Hội thoại không tồn tại".to_string())?;
         self.emit(AppEvent::MessageConfirmed {
-            thread_id: thread_id.clone(),
-            local_id,
+            thread_id: pending.thread_id.clone(),
+            local_id: pending.id.clone(),
             message: Box::new(sent.clone()),
         });
-        spawn_forever(self.clone().auto_reply(thread_id, kind, text));
         Ok(sent)
     }
 
@@ -677,6 +715,97 @@ impl Backend for MockBackend {
         })
     }
 
+    fn send_files(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        files: Vec<OutgoingFile>,
+    ) -> BoxFut<'_, BResult<Vec<Message>>> {
+        let inner = self.inner.clone();
+        let thread_id = thread_id.to_string();
+        Box::pin(async move {
+            if files.is_empty() {
+                return Ok(Vec::new());
+            }
+            if let Some(f) = files.iter().find(|f| f.bytes.len() > MAX_FILE_BYTES) {
+                return Err(format!("Tệp “{}” vượt quá 100 MB", f.name));
+            }
+            // Mỗi tệp một tin, hiện ngay bản "đang gửi" của tất cả.
+            let pending: Vec<(Message, &OutgoingFile)> = files
+                .iter()
+                .map(|f| {
+                    // Giống Core: bản "đang gửi" đầu tiên chưa có URL.
+                    let content = file_content(f, false);
+                    (
+                        inner.push_pending(&thread_id, kind, content, None, Vec::new()),
+                        f,
+                    )
+                })
+                .collect();
+            let mut sent = Vec::new();
+            let mut failed = Vec::new();
+            for (msg, f) in pending {
+                // "Tải lên" lâu hơn với tệp lớn.
+                let ms = 700 + (f.bytes.len() / (256 * 1024)).min(2000) as u32;
+                sleep(ms).await;
+                if fold(&f.name).contains("loi") {
+                    inner.fail(&msg);
+                    failed.push(f.name.clone());
+                    continue;
+                }
+                // Tải lên xong: phát lại tin (cùng id cục bộ) với URL thật, rồi mới xác nhận.
+                let uploaded = inner.with_msg(&msg.thread_id, &msg.id, |m| {
+                    m.content = file_content(f, true);
+                    m.clone()
+                });
+                if let Some(m) = uploaded {
+                    inner.emit(AppEvent::MessageUpserted(Box::new(m)));
+                }
+                sleep(250).await;
+                sent.push(inner.confirm(&msg)?);
+            }
+            inner.emit(AppEvent::ConversationsChanged);
+            match failed.as_slice() {
+                [] => Ok(sent),
+                [one] => Err(format!("Không gửi được “{one}” (giả lập lỗi mạng)")),
+                many => Err(format!(
+                    "Không gửi được {} tệp (giả lập lỗi mạng)",
+                    many.len()
+                )),
+            }
+        })
+    }
+
+    fn send_sticker(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        sticker: StickerInfo,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let inner = self.inner.clone();
+        let thread_id = thread_id.to_string();
+        Box::pin(async move {
+            let content = Content::Sticker {
+                id: sticker.id,
+                category_id: sticker.category_id,
+                url: sticker.url,
+            };
+            let pending = inner.push_pending(&thread_id, kind, content, None, Vec::new());
+            sleep(350).await;
+            let sent = inner.confirm(&pending)?;
+            inner.emit(AppEvent::ConversationsChanged);
+            Ok(sent)
+        })
+    }
+
+    fn search_stickers(&self, keyword: &str) -> BoxFut<'_, BResult<Vec<StickerInfo>>> {
+        let keyword = keyword.to_string();
+        Box::pin(async move {
+            sleep(200).await; // giả lập mạng
+            Ok(stickers::search(&keyword))
+        })
+    }
+
     fn forward_text(
         &self,
         msg: Message,
@@ -726,5 +855,41 @@ impl Backend for MockBackend {
             inner.emit(AppEvent::ConversationsChanged);
             Ok(ok)
         })
+    }
+}
+
+/// Nội dung tin cho một tệp gửi đi: ảnh jpg/png/webp → `Image` (xem bằng `data:` URL), còn lại
+/// (kể cả GIF) → `File` — giống Core. `uploaded = false` → URL rỗng (bản "đang gửi" đầu tiên).
+fn file_content(f: &OutgoingFile, uploaded: bool) -> Content {
+    let mime = f
+        .mime
+        .clone()
+        .filter(|m| !m.is_empty())
+        .or_else(|| guess_mime(&f.name).map(str::to_string))
+        .unwrap_or_else(|| "application/octet-stream".into());
+    let inline = f.bytes.len() <= MAX_INLINE_BYTES;
+    let url = if !uploaded {
+        String::new()
+    } else if inline {
+        data_url(&mime, &f.bytes)
+    } else {
+        format!("https://example.com/files/{}", f.name.replace(' ', "%20"))
+    };
+    let photo = matches!(mime.as_str(), "image/jpeg" | "image/png" | "image/webp");
+    if photo && inline {
+        let (width, height) = image_size(&f.bytes).unzip();
+        Content::Image {
+            url,
+            thumb_url: None,
+            width,
+            height,
+            caption: None,
+        }
+    } else {
+        Content::File {
+            url,
+            name: f.name.clone(),
+            size: f.bytes.len() as u64,
+        }
     }
 }

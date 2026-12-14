@@ -1,11 +1,14 @@
 //! Ô soạn tin: Enter gửi, Shift+Enter xuống dòng, thanh trả lời, báo "đang soạn" (~3 giây/lần),
-//! `@nhắc tên` trong nhóm (gõ `@` → chọn thành viên / "@Tất cả").
+//! `@nhắc tên` trong nhóm (gõ `@` → chọn thành viên / "@Tất cả"), đính kèm ảnh/tệp (nút chọn,
+//! dán ảnh; kéo-thả ở `ChatView`) với khay xem trước, bảng sticker.
 
 use dioxus::prelude::*;
 use shared::model::{Message, ThreadKind};
 
+use super::attach::{self, AttachTray, Attachment};
 use super::mention::{self, ALL_ID, ALL_NAME, Candidate, Query};
 use super::scroll_to_bottom;
+use super::sticker::StickerPicker;
 use crate::backend::SharedBackend;
 use crate::icons::{I, Icon};
 use crate::ui::avatar::Avatar;
@@ -15,6 +18,8 @@ use crate::util::now_ms;
 
 const TYPING_EVERY_MS: i64 = 3000;
 const INPUT_ID: &str = "composer-input";
+const PICK_IMAGE_ID: &str = "pick-image";
+const PICK_FILE_ID: &str = "pick-file";
 /// Số gợi ý tối đa trong popup @nhắc tên.
 const MAX_SUGGESTIONS: usize = 8;
 
@@ -50,12 +55,15 @@ pub fn Composer(
     kind: ThreadKind,
     title: String,
     reply: Signal<Option<Message>>,
+    attachments: Signal<Vec<Attachment>>,
 ) -> Element {
     let backend = use_backend();
     let ui = use_ui();
     let mut draft = use_signal(String::new);
     let mut last_typing = use_signal(|| 0i64);
     let mut reply = reply;
+    let mut attachments = attachments;
+    let mut stickers_open = use_signal(|| false);
     // @nhắc tên: người đã chọn (để tính vị trí khi gửi), từ khoá đang gõ, mục đang chọn.
     let mut picked = use_signal(Vec::<Candidate>::new);
     let mut query = use_signal(|| None::<Query>);
@@ -84,29 +92,50 @@ pub fn Composer(
         let (backend, id) = (backend.clone(), id.clone());
         move || {
             let text = draft.peek().trim().to_string();
-            if text.is_empty() {
+            let files: Vec<_> = attachments.peek().iter().map(|a| a.file.clone()).collect();
+            if text.is_empty() && files.is_empty() {
                 return;
             }
-            let quote = reply.peek().clone();
+            if !files.is_empty() {
+                attachments.set(Vec::new());
+            }
+            // Trả lời (trích dẫn) chỉ áp cho tin chữ; gửi mỗi tệp thì giữ thanh trả lời.
+            let quote = if text.is_empty() {
+                None
+            } else {
+                reply.peek().clone()
+            };
             let mentions = if group {
                 mention::collect(&text, &picked.peek())
             } else {
                 Vec::new()
             };
-            draft.set(String::new());
-            reply.set(None);
-            picked.set(Vec::new());
-            query.set(None);
-            last_typing.set(0);
+            if !text.is_empty() {
+                draft.set(String::new());
+                reply.set(None);
+                picked.set(Vec::new());
+                query.set(None);
+                last_typing.set(0);
+            }
             let (backend, id) = (backend.clone(), id.clone());
             // Scope của App: chuyển hội thoại khi đang gửi không huỷ việc gửi.
+            // Tệp gửi trước, chữ trong ô gửi thành tin riêng ngay sau.
             ui.spawn_app(async move {
-                let res = backend
-                    .send_message(&id, kind, &text, quote, mentions)
-                    .await;
-                scroll_to_bottom();
-                if let Err(e) = res {
-                    ui.toast(e);
+                if !files.is_empty() {
+                    let res = backend.send_files(&id, kind, files).await;
+                    scroll_to_bottom();
+                    if let Err(e) = res {
+                        ui.toast(e);
+                    }
+                }
+                if !text.is_empty() {
+                    let res = backend
+                        .send_message(&id, kind, &text, quote, mentions)
+                        .await;
+                    scroll_to_bottom();
+                    if let Err(e) = res {
+                        ui.toast(e);
+                    }
                 }
             });
             scroll_to_bottom();
@@ -179,9 +208,30 @@ pub fn Composer(
     let text = draft();
     let lines = text.lines().count().max(1) + usize::from(text.ends_with('\n'));
     let rows = lines.clamp(1, 6);
-    let empty = text.trim().is_empty();
-    let tool_btn = "cursor-not-allowed rounded-md p-1.5 text-gray-400";
-    let placeholder = if group {
+    let n_files = attachments.read().len();
+    let empty = text.trim().is_empty() && n_files == 0;
+    let tool_btn = "rounded-md p-1.5 text-gray-600 hover:bg-gray-100 hover:text-primary";
+    let click = |input: &'static str| {
+        move |_: MouseEvent| {
+            let _ = document::eval(&format!("document.getElementById('{input}')?.click();"));
+        }
+    };
+    // Tệp chọn từ hộp thoại: đọc bằng Dioxus rồi đặt lại ô chọn (chọn lại cùng tệp vẫn nhận).
+    let on_pick = move |input: &'static str| {
+        move |e: FormEvent| {
+            let files = e.files();
+            spawn(async move {
+                attach::ingest(attachments, ui, files).await;
+                let _ = document::eval(&format!(
+                    "const el = document.getElementById('{input}'); if (el) el.value = '';"
+                ));
+                let _ = document::eval(&format!("document.getElementById('{INPUT_ID}')?.focus();"));
+            });
+        }
+    };
+    let placeholder = if n_files > 0 {
+        "Thêm lời nhắn (gửi ngay sau tệp) — Enter để gửi".to_string()
+    } else if group {
         format!("@, tin nhắn tới {title}")
     } else {
         format!("Nhập tin nhắn tới {title}")
@@ -231,11 +281,35 @@ pub fn Composer(
                     }
                 }
             }
-            div { class: "flex items-center gap-1 border-b border-line px-2 py-1",
-                button { class: tool_btn, title: "Sticker (sắp có)", Icon { name: I::Smile } }
-                button { class: tool_btn, title: "Gửi ảnh (sắp có)", Icon { name: I::Image } }
-                button { class: tool_btn, title: "Đính kèm file (sắp có)", Icon { name: I::Paperclip } }
+            if stickers_open() {
+                StickerPicker { id: id.clone(), kind, open: stickers_open }
             }
+            div { class: "flex items-center gap-1 border-b border-line px-2 py-1",
+                button {
+                    class: if stickers_open() { "rounded-md bg-[#e5efff] p-1.5 text-primary" } else { tool_btn },
+                    title: "Gửi sticker",
+                    onclick: move |_| stickers_open.toggle(),
+                    Icon { name: I::Smile }
+                }
+                button { class: tool_btn, title: "Gửi hình ảnh", onclick: click(PICK_IMAGE_ID), Icon { name: I::Image } }
+                button { class: tool_btn, title: "Đính kèm file", onclick: click(PICK_FILE_ID), Icon { name: I::Paperclip } }
+                input {
+                    id: PICK_IMAGE_ID,
+                    r#type: "file",
+                    class: "hidden",
+                    multiple: true,
+                    accept: "image/*",
+                    onchange: on_pick(PICK_IMAGE_ID),
+                }
+                input {
+                    id: PICK_FILE_ID,
+                    r#type: "file",
+                    class: "hidden",
+                    multiple: true,
+                    onchange: on_pick(PICK_FILE_ID),
+                }
+            }
+            AttachTray { tray: attachments }
             if let Some(q) = reply() {
                 div { class: "flex items-start gap-3 border-b border-line bg-gray-50 px-4 py-2",
                     Icon { name: I::Reply, size: 18, class: "mt-0.5 text-primary" }
@@ -262,6 +336,10 @@ pub fn Composer(
                     autofocus: true,
                     placeholder: "{placeholder}",
                     value: "{text}",
+                    // Dán ảnh từ clipboard (JS đọc tệp → base64 → Rust).
+                    onmounted: move |_| {
+                        spawn(attach::paste_loop(INPUT_ID, attachments, ui));
+                    },
                     oninput: on_input,
                     onkeydown: move |e| {
                         let key = e.key();
@@ -302,7 +380,7 @@ pub fn Composer(
                 button {
                     class: "flex h-9 items-center gap-1.5 rounded-md px-3 font-semibold text-primary hover:bg-[#e5efff] disabled:cursor-default disabled:text-gray-300 disabled:hover:bg-transparent",
                     disabled: empty,
-                    title: "Gửi (Enter)",
+                    title: if n_files > 0 { "Gửi {n_files} tệp (Enter)" } else { "Gửi (Enter)" },
                     onclick: move |_| send_click(),
                     Icon { name: I::Send }
                 }

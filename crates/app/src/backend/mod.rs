@@ -63,7 +63,6 @@ impl From<&Message> for Cursor {
     }
 }
 
-#[allow(dead_code)] // TẠM (Phase 5): media chưa nối UI — bỏ khi nối xong
 pub trait Backend {
     /// Kênh sự kiện mới cho một người nghe.
     fn events(&self) -> UnboundedReceiver<AppEvent>;

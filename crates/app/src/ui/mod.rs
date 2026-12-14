@@ -7,6 +7,7 @@
 //! - `chat`: khung chat (tin nhắn, bong bóng, ô soạn).
 //! - `info`: panel thông tin hội thoại.
 //! - `forward`: hộp thoại chuyển tiếp tin.
+//! - `lightbox`: trình xem ảnh toàn cửa sổ.
 
 mod avatar;
 mod chat;
@@ -14,6 +15,7 @@ mod conv_list;
 pub mod format;
 mod forward;
 mod info;
+mod lightbox;
 mod login;
 mod nav;
 mod state;
@@ -29,6 +31,7 @@ use self::chat::ChatView;
 use self::conv_list::ConversationList;
 use self::forward::ForwardDialog;
 use self::info::InfoPanel;
+use self::lightbox::Lightbox;
 use self::nav::NavRail;
 use self::state::{Convs, use_backend, use_ui};
 use crate::icons::{I, Icon};
@@ -68,6 +71,7 @@ pub fn MainLayout() -> Element {
         if let Some(m) = (ui.forward)() {
             ForwardDialog { key: "{m.id}", msg: m }
         }
+        Lightbox {}
     }
 }
 

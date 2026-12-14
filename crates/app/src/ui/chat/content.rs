@@ -1,10 +1,15 @@
-//! Hiển thị nội dung tin theo loại: chữ (có @nhắc tên), ảnh, file, sticker, link, video, thoại, GIF.
+//! Hiển thị nội dung tin theo loại: chữ (có @nhắc tên), ảnh (bấm → trình xem ảnh), file (bấm → mở /
+//! tải), sticker, link, video (mở ngoài), thoại, GIF; lớp phủ "đang gửi" / "lỗi" cho media.
 
 use dioxus::prelude::*;
-use shared::model::{Content, Mention, Message};
+use shared::model::{Content, Mention, Message, SendStatus};
 
+use super::ThreadMsgs;
+use super::attach::ext_color;
 use crate::icons::{I, Icon};
 use crate::ui::format::{domain, duration, file_ext, file_size};
+use crate::ui::lightbox::Gallery;
+use crate::ui::state::use_ui;
 
 /// Nội dung hiển thị không cần khung bong bóng (ảnh/sticker/GIF/video không chú thích).
 pub fn is_bare(c: &Content) -> bool {
@@ -34,13 +39,76 @@ fn fit(width: Option<u32>, height: Option<u32>) -> (u32, u32) {
     }
 }
 
+/// Link mở ra ngoài: web → tab mới; desktop → trình duyệt mặc định.
+///
+/// Trên desktop, Dioxus chặn cú bấm vào `<a>` có listener `onclick` (không `prevent_default`) và
+/// mở `href` bằng trình duyệt hệ thống — thiếu listener thì WebView2 tự mở cửa sổ popup.
+#[component]
+pub fn ExtLink(
+    href: String,
+    #[props(default)] class: String,
+    #[props(default)] title: Option<String>,
+    #[props(default)] download: Option<String>,
+    children: Element,
+) -> Element {
+    rsx! {
+        a {
+            href: "{href}",
+            target: "_blank",
+            rel: "noopener noreferrer",
+            class: "{class}",
+            title,
+            download,
+            onclick: move |e| e.stop_propagation(),
+            {children}
+        }
+    }
+}
+
+/// Lớp phủ trạng thái gửi trên ảnh/video: đang gửi (vòng quay) / lỗi (cảnh báo đỏ).
+#[component]
+fn SendOverlay(status: SendStatus) -> Element {
+    match status {
+        SendStatus::Sent => rsx! {},
+        SendStatus::Pending => rsx! {
+            span { class: "absolute inset-0 flex items-center justify-center bg-white/35", title: "Đang gửi",
+                span { class: "flex items-center gap-1.5 rounded-full bg-black/60 px-2.5 py-1 text-[12px] font-medium text-white",
+                    Icon { name: I::Spinner, size: 14 }
+                    "Đang gửi"
+                }
+            }
+        },
+        SendStatus::Failed => rsx! {
+            span { class: "absolute inset-0 flex items-center justify-center bg-black/30", title: "Gửi không thành công",
+                span { class: "flex h-10 w-10 items-center justify-center rounded-full bg-white text-red-600 shadow",
+                    Icon { name: I::Alert, size: 22, stroke: 2.5 }
+                }
+            }
+        },
+    }
+}
+
 #[component]
 pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<String>) -> Element {
+    let ui = use_ui();
+    let thread = try_use_context::<ThreadMsgs>();
+    let status = msg.status;
     let time_pill = time.map(|t| {
         rsx! {
             span { class: "absolute right-1.5 bottom-1.5 rounded-full bg-black/45 px-1.5 text-[11px] leading-[18px] text-white", "{t}" }
         }
     });
+    // Mở trình xem ảnh với các ảnh của hội thoại đang tải.
+    let open_viewer = {
+        let msg = msg.clone();
+        move |_: MouseEvent| {
+            let g = thread
+                .and_then(|t| Gallery::from_messages(t.0.read().iter(), &msg.id))
+                .or_else(|| Gallery::from_messages([&msg], &msg.id));
+            let mut lightbox = ui.lightbox;
+            lightbox.set(g);
+        }
+    };
     match msg.content.clone() {
         Content::Text { text } => rsx! {
             RichText { text, mentions: msg.mentions.clone() }
@@ -53,12 +121,38 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
             caption,
         } => {
             let (w, h) = fit(width, height);
-            let src = thumb_url.unwrap_or(url.clone());
+            let src = thumb_url.filter(|t| !t.is_empty()).unwrap_or(url);
             let rounded = if bare { "rounded-lg" } else { "rounded-md" };
+            // Bản "đang gửi" đầu tiên chưa có URL (đang tải lên) → khung giữ chỗ.
+            let ready = !src.is_empty();
             rsx! {
-                a { href: "{url}", target: "_blank", class: "relative block overflow-hidden {rounded} bg-gray-200",
+                div {
+                    class: "relative block overflow-hidden {rounded} bg-gray-200",
+                    class: if ready { "cursor-zoom-in" },
                     style: "width:{w}px;height:{h}px",
-                    img { class: "h-full w-full object-cover", src: "{src}", alt: "Hình ảnh", loading: "lazy" }
+                    role: "button",
+                    title: if ready { "Xem ảnh" } else { "Đang tải ảnh lên" },
+                    onclick: move |e| {
+                        if ready {
+                            open_viewer(e);
+                        }
+                    },
+                    if ready {
+                        img { class: "h-full w-full object-cover", src: "{src}", alt: "Hình ảnh", loading: "lazy" }
+                    } else {
+                        span { class: "flex h-full w-full flex-col items-center justify-center gap-2 border border-black/5 bg-gradient-to-br from-[#e3e7ec] to-[#cdd4dc] text-gray-500",
+                            Icon { name: I::Image, size: 34, stroke: 1.5 }
+                            if status == SendStatus::Pending {
+                                span { class: "flex items-center gap-1.5 text-[12px] font-medium",
+                                    Icon { name: I::Spinner, size: 13 }
+                                    "Đang tải lên…"
+                                }
+                            }
+                        }
+                    }
+                    if ready || status == SendStatus::Failed {
+                        SendOverlay { status }
+                    }
                     {time_pill}
                 }
                 if let Some(c) = caption.filter(|c| !c.trim().is_empty()) {
@@ -68,54 +162,89 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
         }
         Content::File { url, name, size } => {
             let ext = file_ext(&name);
-            let color = match ext.as_str() {
-                "PDF" => "#e5484d",
-                "DOC" | "DOCX" => "#2f6fed",
-                "XLS" | "XLSX" | "CSV" => "#1f9d55",
-                "PPT" | "PPTX" => "#ef6820",
-                "ZIP" | "RAR" | "7Z" => "#7a5af8",
-                _ => "#667085",
-            };
+            let color = ext_color(&ext);
             let label = if ext.is_empty() {
                 "FILE".to_string()
             } else {
                 ext.clone()
             };
-            rsx! {
-                a { href: "{url}", target: "_blank", class: "flex w-[300px] max-w-full items-center gap-3 py-0.5",
-                    div { class: "flex h-12 w-10 shrink-0 items-end justify-center rounded-md pb-1.5 text-[10px] font-bold text-white", style: "background:{color}",
-                        "{label}"
+            let body = rsx! {
+                div { class: "flex h-12 w-10 shrink-0 items-end justify-center rounded-md pb-1.5 text-[10px] font-bold text-white", style: "background:{color}",
+                    "{label}"
+                }
+                div { class: "min-w-0 flex-1",
+                    div { class: "line-clamp-2 break-all text-[14px] font-medium text-gray-900", "{name}" }
+                    div { class: "mt-0.5 text-[12px] text-gray-500",
+                        match status {
+                            SendStatus::Pending => rsx! { "Đang gửi · {file_size(size)}" },
+                            SendStatus::Failed => rsx! { span { class: "text-red-600", "Gửi không thành công" } " · {file_size(size)}" },
+                            SendStatus::Sent => rsx! { "{file_size(size)}" },
+                        }
                     }
-                    div { class: "min-w-0 flex-1",
-                        div { class: "line-clamp-2 break-all text-[14px] font-medium text-gray-900", "{name}" }
-                        div { class: "mt-0.5 text-[12px] text-gray-500", "{file_size(size)}" }
+                }
+                match status {
+                    SendStatus::Pending => rsx! {
+                        span { class: "flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/5 text-primary", title: "Đang gửi",
+                            Icon { name: I::Spinner, size: 16 }
+                        }
+                    },
+                    SendStatus::Failed => rsx! {
+                        span { class: "flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-red-50 text-red-600", title: "Gửi không thành công",
+                            Icon { name: I::Alert, size: 16 }
+                        }
+                    },
+                    SendStatus::Sent => rsx! {
+                        span { class: "flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/5 text-gray-600 transition group-hover/file:bg-primary group-hover/file:text-white",
+                            Icon { name: I::Download, size: 16 }
+                        }
+                    },
+                }
+            };
+            let row = "group/file flex w-[300px] max-w-full items-center gap-3 py-0.5";
+            if status == SendStatus::Sent && !url.is_empty() {
+                rsx! {
+                    ExtLink { href: url, class: row.to_string(), title: format!("Mở / tải về {name}"), download: name.clone(),
+                        {body}
                     }
-                    span { class: "flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-black/5 text-gray-600", title: "Tải về",
-                        Icon { name: I::Download, size: 16 }
-                    }
+                }
+            } else {
+                rsx! {
+                    div { class: row, {body} }
                 }
             }
         }
-        Content::Sticker { url, .. } => match url {
-            Some(u) => rsx! {
-                div { class: "relative",
-                    img { class: "h-[120px] w-[120px] object-contain", src: "{u}", alt: "Sticker" }
-                    {time_pill}
-                }
-            },
-            None => rsx! {
-                div { class: "flex h-[120px] w-[120px] flex-col items-center justify-center gap-1 rounded-xl bg-white/70 text-gray-400",
-                    Icon { name: I::Sticker, size: 36 }
-                    span { class: "text-[12px]", "Sticker" }
-                }
-            },
-        },
+        Content::Sticker { url, .. } => {
+            let dim = if status == SendStatus::Sent {
+                ""
+            } else {
+                "opacity-60"
+            };
+            match url {
+                Some(u) => rsx! {
+                    div { class: "relative {dim}",
+                        img { class: "h-[120px] w-[120px] object-contain", src: "{u}", alt: "Sticker" }
+                        {time_pill}
+                    }
+                },
+                None => rsx! {
+                    div { class: "flex h-[120px] w-[120px] flex-col items-center justify-center gap-1 rounded-xl bg-white/70 text-gray-400 {dim}",
+                        Icon { name: I::Sticker, size: 36 }
+                        span { class: "text-[12px]", "Sticker" }
+                    }
+                },
+            }
+        }
         Content::Gif { url, thumb_url } => {
             let src = thumb_url.unwrap_or(url);
             rsx! {
-                div { class: "relative w-[220px] overflow-hidden rounded-lg bg-gray-200",
+                div {
+                    class: "relative w-[220px] cursor-zoom-in overflow-hidden rounded-lg bg-gray-200",
+                    role: "button",
+                    title: "Xem ảnh",
+                    onclick: open_viewer,
                     img { class: "block w-full", src: "{src}", alt: "GIF" }
                     span { class: "absolute top-1.5 left-1.5 rounded bg-black/55 px-1.5 text-[11px] font-bold leading-[18px] text-white", "GIF" }
+                    SendOverlay { status }
                     {time_pill}
                 }
             }
@@ -126,12 +255,12 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
             duration_ms,
             caption,
         } => rsx! {
-            a { href: "{url}", target: "_blank", class: "relative block h-[169px] w-[300px] overflow-hidden rounded-lg bg-gray-800",
+            ExtLink { href: url, class: "relative block h-[169px] w-[300px] overflow-hidden rounded-lg bg-gray-800", title: "Mở video".to_string(),
                 if let Some(t) = thumb_url {
                     img { class: "h-full w-full object-cover opacity-90", src: "{t}", alt: "Video" }
                 }
                 span { class: "absolute inset-0 flex items-center justify-center",
-                    span { class: "flex h-12 w-12 items-center justify-center rounded-full bg-black/50 pl-1 text-white ring-2 ring-white/70",
+                    span { class: "flex h-12 w-12 items-center justify-center rounded-full bg-black/50 pl-1 text-white ring-2 ring-white/70 transition hover:scale-110",
                         Icon { name: I::Play, size: 22 }
                     }
                 }
@@ -141,6 +270,7 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
                         "{duration(d)}"
                     }
                 }
+                SendOverlay { status }
                 {time_pill}
             }
             if let Some(c) = caption.filter(|c| !c.trim().is_empty()) {
@@ -152,7 +282,7 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
             // Sóng âm trang trí (cố định theo độ dài).
             let bars: Vec<u32> = (0..28u32).map(|i| 4 + (i * 7 + i * i) % 15).collect();
             rsx! {
-                a { href: "{url}", target: "_blank", class: "flex w-[240px] items-center gap-2.5 py-0.5",
+                ExtLink { href: url, class: "flex w-[240px] items-center gap-2.5 py-0.5", title: "Nghe tin nhắn thoại".to_string(),
                     span { class: "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary pl-0.5 text-white",
                         Icon { name: I::Play, size: 16 }
                     }
@@ -173,8 +303,8 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
         } => {
             let host = domain(&url).to_string();
             rsx! {
-                a { href: "{url}", target: "_blank", class: "block break-all text-[15px] text-primary hover:underline", "{url}" }
-                a { href: "{url}", target: "_blank", class: "mt-2 flex w-[320px] max-w-full overflow-hidden rounded-md border border-black/10 bg-white",
+                ExtLink { href: url.clone(), class: "block break-all text-[15px] text-primary hover:underline", "{url}" }
+                ExtLink { href: url.clone(), class: "mt-2 flex w-[320px] max-w-full overflow-hidden rounded-md border border-black/10 bg-white",
                     if let Some(t) = thumb_url {
                         img { class: "h-[76px] w-[76px] shrink-0 object-cover", src: "{t}", alt: "" }
                     } else {

@@ -1,24 +1,31 @@
-//! Khung chat của một hội thoại: header, danh sách tin (cuộn vô hạn lên trên), ô soạn tin.
+//! Khung chat của một hội thoại: header, danh sách tin (cuộn vô hạn lên trên), ô soạn tin,
+//! kéo-thả tệp để gửi.
 
+mod attach;
 mod bubble;
 mod composer;
 mod content;
 mod mention;
+mod sticker;
 
+use dioxus::html::HasFileData;
 use dioxus::prelude::*;
 use futures_channel::mpsc::UnboundedReceiver;
 use futures_util::StreamExt;
 use shared::event::AppEvent;
 use shared::model::{Content, Message, SendStatus, ThreadKind};
 
+pub use self::attach::ext_color;
+use self::attach::{Attachment, DropOverlay};
 use self::bubble::{Bubble, Status};
 use self::composer::Composer;
+pub use self::content::ExtLink;
 use super::avatar::Avatar;
 use super::format::{day_label, same_local_day};
 use super::state::{use_backend, use_convs, use_ui};
 use crate::backend::{Cursor, SharedBackend};
 use crate::icons::{I, Icon};
-use crate::util::{sleep, window_focused};
+use crate::util::{now_ms, sleep, window_focused};
 
 const PAGE: usize = 30;
 /// Gom các tin tới liên tiếp rồi mới báo "đã xem" một lần.
@@ -26,8 +33,14 @@ const SEEN_DEBOUNCE_MS: u32 = 1000;
 /// Cửa sổ không được focus: kiểm tra lại sau mỗi khoảng này.
 const SEEN_FOCUS_POLL_MS: u32 = 1500;
 pub const SCROLL_ID: &str = "msg-scroll";
+/// Sau `dragleave` chừng này mà không có `dragover` thì coi như đã kéo ra ngoài.
+const DRAG_LEAVE_MS: u32 = 120;
 /// Hai tin liên tiếp cùng người gửi cách nhau quá 5 phút thì tách nhóm.
 const GROUP_GAP_SECS: i64 = 5 * 60;
+
+/// Các tin đang tải của hội thoại mở (context, để trình xem ảnh duyệt trước/sau).
+#[derive(Clone, Copy)]
+pub struct ThreadMsgs(pub Signal<Vec<Message>>);
 
 /// Chèn hoặc thay tin (khoá theo id), giữ thứ tự thời gian.
 fn upsert(list: &mut Vec<Message>, m: Message) {
@@ -37,6 +50,18 @@ fn upsert(list: &mut Vec<Message>, m: Message) {
     }
     let pos = list.partition_point(|x| x.sent_at <= m.sent_at);
     list.insert(pos, m);
+}
+
+/// Tin cục bộ `local_id` đã được máy chủ xác nhận: thay tại chỗ (giữ thứ tự khi gửi nhiều tệp
+/// cùng lúc — các bản "đang gửi" có thể trùng thời điểm), bỏ bản trùng id mới nếu đã có.
+fn confirm(list: &mut Vec<Message>, local_id: &str, m: Message) {
+    if m.id != local_id {
+        list.retain(|x| x.id != m.id);
+    }
+    match list.iter_mut().find(|x| x.id == local_id) {
+        Some(slot) => *slot = m,
+        None => upsert(list, m),
+    }
 }
 
 /// Đọc lại "cửa sổ" tin đang hiển thị (giữ các tin cục bộ chưa gửi xong).
@@ -83,8 +108,13 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
         let (backend, id) = (backend.clone(), id.clone());
         move || backend.messages(&id, None, PAGE).unwrap_or_default()
     });
+    use_context_provider(|| ThreadMsgs(msgs));
     let mut has_more = use_signal(|| msgs.peek().len() >= PAGE);
     let reply = use_signal(|| None::<Message>);
+    // Tệp chờ gửi (chọn / kéo-thả / dán) và trạng thái đang kéo tệp vào khung chat.
+    let attachments = use_signal(Vec::<Attachment>::new);
+    let mut dragging = use_signal(|| false);
+    let mut last_drag_over = use_signal(|| 0i64);
     let mut seen = use_signal(|| None::<String>);
 
     // Báo "đã xem" khi có tin mới tới trong lúc đang mở hội thoại: gom ~1 giây, chỉ gửi khi
@@ -138,10 +168,7 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                             thread_id,
                             local_id,
                             message,
-                        } if thread_id == id => msgs.with_mut(|v| {
-                            v.retain(|x| x.id != local_id);
-                            upsert(v, *message);
-                        }),
+                        } if thread_id == id => msgs.with_mut(|v| confirm(v, &local_id, *message)),
                         AppEvent::MessageRecalled {
                             thread_id,
                             message_id,
@@ -262,7 +289,37 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
     let id_pin = id.clone();
 
     rsx! {
-        main { class: "flex min-w-0 flex-1 flex-col bg-chat-bg",
+        main {
+            class: "relative flex min-w-0 flex-1 flex-col bg-chat-bg",
+            // Kéo-thả tệp. (Desktop/Windows: Dioxus giả lập các sự kiện này từ thao tác thả của hệ
+            // điều hành, `files()` trả đường dẫn thật.)
+            ondragover: move |e| {
+                e.prevent_default();
+                last_drag_over.set(now_ms());
+                if !*dragging.peek() {
+                    dragging.set(true);
+                }
+            },
+            // `dragleave` cũng bắn khi rê qua phần tử con → chỉ ẩn nếu không còn `dragover` nữa.
+            ondragleave: move |_| {
+                spawn(async move {
+                    sleep(DRAG_LEAVE_MS).await;
+                    if now_ms() - *last_drag_over.peek() >= i64::from(DRAG_LEAVE_MS) {
+                        dragging.set(false);
+                    }
+                });
+            },
+            ondrop: move |e| {
+                e.prevent_default();
+                dragging.set(false);
+                let files = e.files();
+                if !files.is_empty() {
+                    spawn(attach::ingest(attachments, ui, files));
+                }
+            },
+            if dragging() {
+                DropOverlay {}
+            }
             header { class: "flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-white px-4",
                 Avatar { name: title.clone(), url: avatar, group }
                 div { class: "min-w-0 flex-1",
@@ -335,7 +392,13 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                 }
             }
 
-            Composer { id: id.clone(), kind, title: title.clone(), reply }
+            Composer {
+                id: id.clone(),
+                kind,
+                title: title.clone(),
+                reply,
+                attachments,
+            }
         }
     }
 }
@@ -377,5 +440,62 @@ fn TypingRow(name: String, group: bool) -> Element {
                 "{name} đang soạn tin…"
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use shared::model::ThreadKind;
+
+    fn msg(id: &str) -> Message {
+        Message {
+            id: id.into(),
+            client_id: id.into(),
+            thread_id: "t".into(),
+            thread_kind: ThreadKind::User,
+            sender_id: "me".into(),
+            sender_name: None,
+            is_self: true,
+            content: Content::Text { text: id.into() },
+            quote: None,
+            mentions: Vec::new(),
+            reactions: Vec::new(),
+            recalled: false,
+            status: SendStatus::Pending,
+            sent_at: crate::util::now(),
+        }
+    }
+
+    #[test]
+    fn confirm_keeps_order_of_same_time_pending() {
+        let t = crate::util::now();
+        let mut list: Vec<Message> = ["local-1", "local-2", "local-3"]
+            .iter()
+            .map(|id| Message {
+                sent_at: t,
+                ..msg(id)
+            })
+            .collect();
+        confirm(
+            &mut list,
+            "local-1",
+            Message {
+                sent_at: t,
+                ..msg("m1")
+            },
+        );
+        let ids: Vec<&str> = list.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["m1", "local-2", "local-3"]);
+        // Không thấy bản cục bộ → chèn theo thời gian, không trùng.
+        confirm(
+            &mut list,
+            "local-9",
+            Message {
+                sent_at: t,
+                ..msg("m1")
+            },
+        );
+        assert_eq!(list.iter().filter(|m| m.id == "m1").count(), 1);
     }
 }

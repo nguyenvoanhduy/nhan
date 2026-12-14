@@ -10,6 +10,7 @@ use futures_util::StreamExt;
 use shared::event::{AppEvent, ConnectionState};
 use shared::model::{Conversation, Message, ThreadKind};
 
+use super::lightbox::Gallery;
 use crate::backend::SharedBackend;
 use crate::util::sleep;
 
@@ -49,6 +50,8 @@ pub struct Ui {
     pub toast: Signal<Option<Toast>>,
     /// Tin đang được chuyển tiếp (mở hộp thoại chọn hội thoại).
     pub forward: Signal<Option<Message>>,
+    /// Bộ ảnh đang mở trong trình xem ảnh.
+    pub lightbox: Signal<Option<Gallery>>,
     seq: Signal<u64>,
     /// Scope của `App` (chủ các signal trên) — hẹn giờ chạy trong scope này.
     scope: ScopeId,
@@ -78,6 +81,7 @@ impl Default for Ui {
             typing: Signal::new(HashMap::new()),
             toast: Signal::new(None),
             forward: Signal::new(None),
+            lightbox: Signal::new(None),
             seq: Signal::new(0),
             scope: current_scope_id(),
         }
@@ -151,6 +155,7 @@ impl Ui {
         crate::util::app_log("reset_session → màn QR");
         self.open.set(None);
         self.forward.set(None);
+        self.lightbox.set(None);
         self.typing.write().clear();
         self.connection.set(ConnectionState::Connecting);
         self.phase.set(Phase::NeedQr);

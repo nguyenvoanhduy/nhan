@@ -8,6 +8,7 @@ use crate::icons::{I, Icon};
 use crate::ui::avatar::Avatar;
 use crate::ui::format::clock;
 use crate::ui::state::{use_backend, use_ui};
+use crate::util::js_str;
 
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😆", "😮", "😢", "😡"];
 
@@ -268,30 +269,10 @@ pub fn Bubble(
 }
 
 fn copy_to_clipboard(text: &str) {
-    let json = serde_json_string(text);
-    let _ = document::eval(&format!("navigator.clipboard?.writeText({json});"));
-}
-
-/// Chuỗi JS an toàn (JSON string literal) không cần serde_json.
-fn serde_json_string(s: &str) -> String {
-    let mut out = String::with_capacity(s.len() + 2);
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '<' => out.push_str("\\u003c"),
-            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
+    let _ = document::eval(&format!(
+        "navigator.clipboard?.writeText({});",
+        js_str(text)
+    ));
 }
 
 #[component]

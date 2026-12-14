@@ -1,4 +1,5 @@
-//! Tiện ích nhỏ dùng chung: hẹn giờ, múi giờ, base64, bỏ dấu tiếng Việt.
+//! Tiện ích nhỏ dùng chung: hẹn giờ, múi giờ, base64 (mã hoá/giải mã), MIME, kích thước ảnh,
+//! chuỗi JS an toàn, bỏ dấu tiếng Việt.
 //!
 //! Hẹn giờ và múi giờ đi qua `document::eval` (JS) để chạy giống nhau trên web và desktop
 //! (webview) mà không cần thêm phụ thuộc.
@@ -96,7 +97,146 @@ pub fn base64(data: &[u8]) -> String {
 }
 
 pub fn png_data_url(png: &[u8]) -> String {
-    format!("data:image/png;base64,{}", base64(png))
+    data_url("image/png", png)
+}
+
+/// `data:` URL từ bytes (xem trước ảnh / tệp ngay trên máy, không cần mạng).
+pub fn data_url(mime: &str, bytes: &[u8]) -> String {
+    format!("data:{mime};base64,{}", base64(bytes))
+}
+
+/// Giải mã base64 chuẩn (RFC 4648, có/không `=`; bỏ qua khoảng trắng). `None` nếu sai định dạng.
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    fn val(c: u8) -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32)
+    }
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    let body = match clean.iter().position(|&b| b == b'=') {
+        Some(i) if clean[i..].iter().all(|&b| b == b'=') && clean.len() - i <= 2 => &clean[..i],
+        Some(_) => return None,
+        None => &clean[..],
+    };
+    if body.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(body.len() / 4 * 3 + 2);
+    for chunk in body.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= val(c)? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Chuỗi JS an toàn (JSON string literal) để chèn vào mã `document::eval`.
+pub fn js_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '<' => out.push_str("\\u003c"),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                out.push_str(&format!("\\u{:04x}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// Đoán MIME theo đuôi tên tệp (cho xem trước / khi trình duyệt không báo).
+pub fn guess_mime(name: &str) -> Option<&'static str> {
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "mp3" => "audio/mpeg",
+        "pdf" => "application/pdf",
+        "zip" => "application/zip",
+        "txt" => "text/plain",
+        "csv" => "text/csv",
+        "json" => "application/json",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xls" => "application/vnd.ms-excel",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "ppt" => "application/vnd.ms-powerpoint",
+        "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+        _ => return None,
+    })
+}
+
+/// Kích thước (rộng, cao) của ảnh PNG / GIF / JPEG / WebP đọc từ phần đầu tệp.
+pub fn image_size(b: &[u8]) -> Option<(u32, u32)> {
+    let be16 = |i: usize| Some(u32::from(u16::from_be_bytes([*b.get(i)?, *b.get(i + 1)?])));
+    let le16 = |i: usize| Some(u32::from(u16::from_le_bytes([*b.get(i)?, *b.get(i + 1)?])));
+    let be32 = |i: usize| Some(u32::from_be_bytes(b.get(i..i + 4)?.try_into().ok()?));
+    let le24 = |i: usize| Some(u32::from(*b.get(i)?) | le16(i + 1)? << 8);
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some((be32(16)?, be32(20)?));
+    }
+    if b.starts_with(b"GIF8") {
+        return Some((le16(6)?, le16(8)?));
+    }
+    if b.starts_with(b"RIFF") && b.get(8..12) == Some(b"WEBP") {
+        return match b.get(12..16)? {
+            b"VP8X" => Some((le24(24)? + 1, le24(27)? + 1)),
+            b"VP8 " => Some((le16(26)? & 0x3fff, le16(28)? & 0x3fff)),
+            b"VP8L" => {
+                let n = u32::from_le_bytes(b.get(21..25)?.try_into().ok()?);
+                Some(((n & 0x3fff) + 1, ((n >> 14) & 0x3fff) + 1))
+            }
+            _ => None,
+        };
+    }
+    if b.starts_with(&[0xff, 0xd8]) {
+        // Duyệt các segment tới SOFn.
+        let mut i = 2;
+        while i + 9 < b.len() {
+            if b[i] != 0xff {
+                return None;
+            }
+            let marker = b[i + 1];
+            if marker == 0xff {
+                i += 1;
+                continue;
+            }
+            let len = be16(i + 2)? as usize;
+            let sof = matches!(marker, 0xc0..=0xcf) && !matches!(marker, 0xc4 | 0xc8 | 0xcc);
+            if sof {
+                return Some((be16(i + 7)?, be16(i + 5)?));
+            }
+            i += 2 + len;
+        }
+    }
+    None
 }
 
 const FOLD: [(&str, char); 7] = [
@@ -159,6 +299,47 @@ mod tests {
         assert_eq!(base64(b"f"), "Zg==");
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn base64_roundtrip() {
+        for data in [&b""[..], b"f", b"fo", b"foo", b"foob", b"fooba", b"foobar"] {
+            assert_eq!(base64_decode(&base64(data)).as_deref(), Some(data));
+        }
+        let all: Vec<u8> = (0..=255).collect();
+        assert_eq!(base64_decode(&base64(&all)), Some(all));
+        assert_eq!(base64_decode("Zm9v\nYmFy"), Some(b"foobar".to_vec()));
+        assert_eq!(base64_decode("Zg"), Some(b"f".to_vec()));
+        assert_eq!(base64_decode("Z"), None);
+        assert_eq!(base64_decode("Zm9v!"), None);
+        assert_eq!(base64_decode("Zg==Zg=="), None);
+    }
+
+    #[test]
+    fn js_str_escapes() {
+        assert_eq!(js_str("a\"b\\c\n</script>"), r#""a\"b\\c\n\u003c/script>""#);
+    }
+
+    #[test]
+    fn mime_and_image_size() {
+        assert_eq!(guess_mime("Anh.JPG"), Some("image/jpeg"));
+        assert_eq!(guess_mime("baocao.pdf"), Some("application/pdf"));
+        assert_eq!(guess_mime("noext"), None);
+        // PNG 1×1 tối thiểu.
+        let png = base64_decode(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+        )
+        .expect("base64");
+        assert_eq!(image_size(&png), Some((1, 1)));
+        let gif = b"GIF89a\x20\x00\x10\x00rest";
+        assert_eq!(image_size(gif), Some((32, 16)));
+        // JPEG: SOI, APP0 (len 4), SOF0 cao 600 rộng 800.
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x02,
+            0x58, 0x03, 0x20, 0x03, 0x01, 0x22, 0x00,
+        ];
+        assert_eq!(image_size(&jpeg), Some((800, 600)));
+        assert_eq!(image_size(b"not an image"), None);
     }
 
     #[test]
