@@ -1,16 +1,19 @@
 //! Ô soạn tin: Enter gửi, Shift+Enter xuống dòng (hoặc Ctrl+Enter gửi, Enter xuống dòng — theo
 //! Cài đặt › Soạn tin), thanh trả lời, báo "đang soạn" (~3 giây/lần),
 //! `@nhắc tên` trong nhóm (gõ `@` → chọn thành viên / "@Tất cả"), đính kèm ảnh/tệp (nút chọn,
-//! dán ảnh; kéo-thả ở `ChatView`) với khay xem trước, bảng sticker, "Tạo bình chọn" (nhóm). Nhóm
+//! dán ảnh; kéo-thả ở `ChatView`) với khay xem trước — chữ đang soạn thành chú thích của ảnh/album
+//! (hoặc của video duy nhất) —, ghi âm tin nhắn thoại (nút micro khi ô trống), bảng sticker,
+//! "Tạo bình chọn" (nhóm). Nhóm
 //! chỉ cho trưởng/phó nhóm gửi tin → thành viên thường thấy thông báo thay cho ô soạn tin.
 
 use dioxus::prelude::*;
 use shared::model::{Message, ThreadKind};
 
-use super::attach::{self, AttachTray, Attachment};
+use super::attach::{self, AttachTray, Attachment, Batch};
 use super::mention::{self, ALL_ID, ALL_NAME, Candidate, Query};
 use super::scroll_to_bottom;
 use super::sticker::StickerPicker;
+use super::voice::VoiceRecorder;
 use crate::backend::SharedBackend;
 use crate::icons::{I, Icon};
 use crate::ui::avatar::Avatar;
@@ -65,6 +68,8 @@ pub fn Composer(
     let mut reply = reply;
     let mut attachments = attachments;
     let mut stickers_open = use_signal(|| false);
+    // Đang ghi âm tin nhắn thoại (thanh ghi âm thay ô nhập chữ).
+    let mut recording = use_signal(|| false);
     // @nhắc tên: người đã chọn (để tính vị trí khi gửi), từ khoá đang gõ, mục đang chọn.
     let mut picked = use_signal(Vec::<Candidate>::new);
     let mut query = use_signal(|| None::<Query>);
@@ -105,11 +110,19 @@ pub fn Composer(
         let (backend, id) = (backend.clone(), id.clone());
         move || {
             let text = draft.peek().trim().to_string();
-            let files: Vec<_> = attachments.peek().iter().map(|a| a.file.clone()).collect();
-            if text.is_empty() && files.is_empty() {
+            let items = attachments.peek().clone();
+            if text.is_empty() && items.is_empty() {
                 return;
             }
-            if !files.is_empty() {
+            if items
+                .iter()
+                .any(|a| a.video == Some(attach::VideoProbe::Pending))
+            {
+                ui.toast("Đang đọc video — chờ giây lát rồi gửi");
+                return;
+            }
+            let batch = Batch::split(items);
+            if !batch.is_empty() {
                 attachments.set(Vec::new());
             }
             // Trả lời (trích dẫn) chỉ áp cho tin chữ; gửi mỗi tệp thì giữ thanh trả lời.
@@ -123,6 +136,9 @@ pub fn Composer(
             } else {
                 Vec::new()
             };
+            // Chữ thành chú thích của ảnh/album/video (trừ khi đang trả lời một tin: chú thích
+            // không mang được trích dẫn → gửi thành tin chữ riêng như trước).
+            let as_caption = !text.is_empty() && quote.is_none() && batch.takes_caption();
             if !text.is_empty() {
                 draft.set(String::new());
                 reply.set(None);
@@ -132,16 +148,15 @@ pub fn Composer(
             }
             let (backend, id) = (backend.clone(), id.clone());
             // Scope của App: chuyển hội thoại khi đang gửi không huỷ việc gửi.
-            // Tệp gửi trước, chữ trong ô gửi thành tin riêng ngay sau.
+            // Tệp gửi trước, chữ trong ô (nếu không làm chú thích) gửi thành tin riêng ngay sau.
             ui.spawn_app(async move {
-                if !files.is_empty() {
-                    let res = backend.send_files(&id, kind, files).await;
-                    scroll_to_bottom();
-                    if let Err(e) = res {
-                        ui.toast(e);
-                    }
+                if !batch.is_empty() {
+                    let caption = as_caption.then(|| (text.clone(), mentions.clone()));
+                    batch
+                        .send(backend.clone(), ui, id.clone(), kind, caption)
+                        .await;
                 }
-                if !text.is_empty() {
+                if !text.is_empty() && !as_caption {
                     let res = backend
                         .send_message(&id, kind, &text, quote, mentions)
                         .await;
@@ -242,7 +257,10 @@ pub fn Composer(
             });
         }
     };
-    let placeholder = if n_files > 0 {
+    let captionable = attach::takes_caption(&attachments.read());
+    let placeholder = if captionable {
+        format!("Thêm chú thích — {send_hint} để gửi")
+    } else if n_files > 0 {
         format!("Thêm lời nhắn (gửi ngay sau tệp) — {send_hint} để gửi")
     } else if group {
         format!("@, tin nhắn tới {title}")
@@ -358,7 +376,11 @@ pub fn Composer(
                     }
                 }
             }
-            div { class: "flex items-end gap-2 px-4 py-3",
+            if recording() {
+                VoiceRecorder { id: id.clone(), kind, active: recording }
+            }
+            // Ẩn (không gỡ) khi ghi âm: giữ listener dán ảnh và nội dung đang soạn.
+            div { class: if recording() { "hidden" } else { "flex items-end gap-2 px-4 py-3" },
                 textarea {
                     id: INPUT_ID,
                     class: "scroll-thin max-h-40 flex-1 resize-none bg-transparent text-[15px] leading-6 outline-none placeholder:text-gray-400",
@@ -410,12 +432,24 @@ pub fn Composer(
                         }
                     },
                 }
-                button {
-                    class: "flex h-9 items-center gap-1.5 rounded-md px-3 font-semibold text-primary hover:bg-primary-soft disabled:cursor-default disabled:text-gray-300 disabled:hover:bg-transparent",
-                    disabled: empty,
-                    title: if n_files > 0 { "Gửi {n_files} tệp ({send_hint})" } else { "Gửi ({send_hint})" },
-                    onclick: move |_| send_click(),
-                    Icon { name: I::Send }
+                if empty {
+                    button {
+                        class: "flex h-9 items-center gap-1.5 rounded-md px-3 font-semibold text-primary hover:bg-primary-soft",
+                        title: "Ghi âm tin nhắn thoại (tối đa 5 phút)",
+                        "data-testid": "mic-button",
+                        onclick: move |_| {
+                            stickers_open.set(false);
+                            recording.set(true);
+                        },
+                        Icon { name: I::Mic }
+                    }
+                } else {
+                    button {
+                        class: "flex h-9 items-center gap-1.5 rounded-md px-3 font-semibold text-primary hover:bg-primary-soft",
+                        title: if n_files > 0 { "Gửi {n_files} tệp ({send_hint})" } else { "Gửi ({send_hint})" },
+                        onclick: move |_| send_click(),
+                        Icon { name: I::Send }
+                    }
                 }
             }
         }

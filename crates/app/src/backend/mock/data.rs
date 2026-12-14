@@ -194,6 +194,44 @@ pub(super) fn sticker(variant: u64) -> String {
     svg_url(&svg)
 }
 
+/// Độ dài tin thoại mẫu (`chime_wav`).
+pub(super) const CHIME_MS: u64 = 3420;
+
+/// Tin thoại mẫu phát được: giai điệu ngắn ~3,4 giây, WAV 8 kHz 8-bit mono (`data:` URL ~45 KB).
+pub(super) fn chime_wav() -> String {
+    const RATE: u32 = 8000;
+    const NOTES: [f32; 9] = [
+        523.25, 659.25, 783.99, 659.25, 587.33, 698.46, 880.0, 783.99, 523.25,
+    ];
+    let note_len = (RATE as f32 * 0.38) as usize;
+    let tau = std::f32::consts::TAU;
+    let mut pcm = Vec::with_capacity(NOTES.len() * note_len);
+    for f in NOTES {
+        for i in 0..note_len {
+            let t = i as f32 / RATE as f32;
+            let env = (1.0 - i as f32 / note_len as f32).powf(1.6) * (i as f32 / 80.0).min(1.0);
+            let v = ((t * f * tau).sin() * 0.45 + (t * f * 2.0 * tau).sin() * 0.12) * env;
+            pcm.push((128.0 + v * 127.0).round().clamp(0.0, 255.0) as u8);
+        }
+    }
+    let data_len = pcm.len() as u32;
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+    wav.extend_from_slice(&RATE.to_le_bytes());
+    wav.extend_from_slice(&RATE.to_le_bytes()); // byte/giây
+    wav.extend_from_slice(&1u16.to_le_bytes()); // block align
+    wav.extend_from_slice(&8u16.to_le_bytes()); // bit/mẫu
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    crate::util::data_url("audio/wav", &wav)
+}
+
 fn react(emoji: &str, users: &[&str]) -> Reaction {
     Reaction {
         emoji: emoji.into(),
@@ -449,9 +487,11 @@ pub(super) fn seed(now: Timestamp) -> Seed {
         "Mọi người ơi, mình vừa đẩy bản build mới lên nhánh dev 🚀",
     );
     b.text("1001", 93, "Để mình kéo về chạy thử");
+    // Album 2 ảnh có chú thích (ảnh đầu mang chú thích + reaction).
     b.image("1004", 90, 0, Some("Màn hình đăng nhập mới nè"))
         .reactions = vec![react("❤️", &["1001", "1002"]), react("👍", &[ME])];
     let img = b.last_quote();
+    b.image("1004", 90, 3, None);
     b.text(ME, 85, "Đẹp quá! Logo nhìn gọn hơn hẳn").quote = Some(img);
     b.at(
         "1012",
@@ -497,8 +537,8 @@ pub(super) fn seed(now: Timestamp) -> Seed {
         "1001",
         45,
         Content::Voice {
-            url: "https://example.com/voice.m4a".into(),
-            duration_ms: Some(14_000),
+            url: chime_wav(),
+            duration_ms: Some(CHIME_MS),
         },
     );
     b.at(
@@ -603,8 +643,10 @@ pub(super) fn seed(now: Timestamp) -> Seed {
     let mut b = B::new(now, "9002", ThreadKind::Group);
     b.text("1009", 200, "Cuối tuần các con về ăn cơm nhé");
     b.text("1011", 190, "Dạ con về ạ");
+    // Album 3 ảnh có chú thích.
     b.image("1010", 150, 2, Some("Vườn rau nhà mình năm nay tốt lắm"));
-    b.image("1010", 149, 1, None);
+    b.image("1010", 150, 1, None);
+    b.image("1010", 150, 4, None);
     b.text("1009", 100, "Nam ơi nhớ mua bánh cho bà nhé");
     b.at(
         "1011",
@@ -629,7 +671,28 @@ pub(super) fn seed(now: Timestamp) -> Seed {
     let mut b = B::new(now, "1003", ThreadKind::User);
     b.text(ME, 160, "Hà ơi gửi mình ảnh hôm đi Đà Lạt với");
     b.text("1003", 130, "Đây nè");
-    b.image("1003", 129, 1, None);
+    // Album 6 ảnh (lưới 2×2, ô cuối "+2").
+    for seed in [1, 2, 3, 4, 0, 5] {
+        b.image("1003", 129, seed, None);
+    }
+    b.at(
+        "1003",
+        127,
+        Content::Video {
+            url: "https://example.com/thac-datanla.mp4".into(),
+            thumb_url: Some(photo(3, 320, 180)),
+            duration_ms: Some(27_000),
+            caption: Some("Thác Datanla nè, nước mát lắm".into()),
+        },
+    );
+    b.at(
+        "1003",
+        126,
+        Content::Voice {
+            url: chime_wav(),
+            duration_ms: Some(CHIME_MS),
+        },
+    );
     b.text(ME, 100, "Gửi mình liên hệ của anh Đăng với");
     b.at(
         "1003",

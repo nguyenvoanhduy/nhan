@@ -1,7 +1,8 @@
-//! Hiển thị nội dung tin theo loại: chữ (có @nhắc tên), ảnh (bấm → trình xem ảnh), file (bấm → mở /
-//! tải, nút "Lưu về máy"), sticker, link, video (mở ngoài), thoại, GIF, bình chọn, danh thiếp, vị trí,
-//! nhắc hẹn; lớp phủ "đang gửi" / "lỗi" cho media. Ảnh nhận được hiển thị qua cache
-//! (`Backend::media_src`), vẽ lại khi có `AppEvent::MediaCached`.
+//! Hiển thị nội dung tin theo loại: chữ (có @nhắc tên), ảnh (bấm → trình xem ảnh; chú thích có
+//! @nhắc tên), album (lưới 2/3/4+ ảnh — `AlbumGrid`), file (bấm → mở / tải, nút "Lưu về máy"),
+//! sticker, link, video (phát ngay trong khung), tin thoại (trình phát `voice::VoicePlayer`), GIF,
+//! bình chọn, danh thiếp, vị trí, nhắc hẹn; lớp phủ "đang gửi" / "lỗi" cho media. Ảnh nhận được
+//! hiển thị qua cache (`Backend::media_src`), vẽ lại khi có `AppEvent::MediaCached`.
 
 use dioxus::prelude::*;
 use shared::Timestamp;
@@ -9,6 +10,7 @@ use shared::model::{Content, Mention, Message, SendStatus, ThreadKind};
 
 use super::ThreadMsgs;
 use super::attach::ext_color;
+use super::voice::VoicePlayer;
 use crate::icons::{I, Icon};
 use crate::ui::avatar::Avatar;
 use crate::ui::format::{domain, duration, file_ext, file_size, when_label};
@@ -103,6 +105,7 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
     let _ = (ui.media_rev)();
     let thread = try_use_context::<ThreadMsgs>();
     let status = msg.status;
+    let time_pill_text = time.clone();
     let time_pill = time.map(|t| {
         rsx! {
             span { class: "absolute right-1.5 bottom-1.5 rounded-full bg-black/45 px-1.5 text-[11px] leading-[18px] text-white", "{t}" }
@@ -169,7 +172,9 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
                     {time_pill}
                 }
                 if let Some(c) = caption.filter(|c| !c.trim().is_empty()) {
-                    div { class: "mt-1.5 whitespace-pre-wrap break-words text-[15px] leading-snug", style: "max-width:{w}px", "{c}" }
+                    div { class: "mt-1.5", style: "max-width:{w}px",
+                        RichText { text: c, mentions: msg.mentions.clone() }
+                    }
                 }
             }
         }
@@ -276,46 +281,23 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
             duration_ms,
             caption,
         } => rsx! {
-            ExtLink { href: url, class: "relative block h-[169px] w-[300px] overflow-hidden rounded-lg bg-gray-800", title: "Mở video".to_string(),
-                if let Some(t) = thumb_url {
-                    img { class: "h-full w-full object-cover opacity-90", src: "{media_src(&backend, &t)}", alt: "Video" }
-                }
-                span { class: "absolute inset-0 flex items-center justify-center",
-                    span { class: "flex h-12 w-12 items-center justify-center rounded-full bg-black/50 pl-1 text-white ring-2 ring-white/70 transition hover:scale-110",
-                        Icon { name: I::Play, size: 22 }
-                    }
-                }
-                if let Some(d) = duration_ms {
-                    span { class: "absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-full bg-black/55 px-1.5 text-[11px] leading-[18px] text-white",
-                        Icon { name: I::Video, size: 12 }
-                        "{duration(d)}"
-                    }
-                }
-                SendOverlay { status }
-                {time_pill}
+            VideoCard {
+                msg_id: msg.id.clone(),
+                url,
+                thumb: thumb_url.map(|t| media_src(&backend, &t)),
+                duration_ms,
+                status,
+                time: time_pill_text.clone(),
             }
             if let Some(c) = caption.filter(|c| !c.trim().is_empty()) {
-                div { class: "mt-1.5 max-w-[300px] whitespace-pre-wrap break-words text-[15px] leading-snug", "{c}" }
-            }
-        },
-        Content::Voice { url, duration_ms } => {
-            let d = duration_ms.map(duration).unwrap_or_else(|| "--:--".into());
-            // Sóng âm trang trí (cố định theo độ dài).
-            let bars: Vec<u32> = (0..28u32).map(|i| 4 + (i * 7 + i * i) % 15).collect();
-            rsx! {
-                ExtLink { href: url, class: "flex w-[240px] items-center gap-2.5 py-0.5", title: "Nghe tin nhắn thoại".to_string(),
-                    span { class: "flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary pl-0.5 text-white",
-                        Icon { name: I::Play, size: 16 }
-                    }
-                    span { class: "flex h-6 flex-1 items-center gap-[2px]",
-                        for (i, h) in bars.into_iter().enumerate() {
-                            span { key: "{i}", class: "w-[3px] rounded-full bg-primary/50", style: "height:{h}px" }
-                        }
-                    }
-                    span { class: "shrink-0 text-[12px] tabular-nums text-gray-600", "{d}" }
+                div { class: "mt-1.5 max-w-[300px]",
+                    RichText { text: c, mentions: msg.mentions.clone() }
                 }
             }
-        }
+        },
+        Content::Voice { url, duration_ms } => rsx! {
+            VoicePlayer { msg_id: msg.id.clone(), url, duration_ms, status }
+        },
         Content::Link {
             url,
             title,
@@ -373,6 +355,177 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
                 "{summary}"
             }
         },
+    }
+}
+
+/// Video: ảnh khung đầu + thời lượng; bấm để phát ngay trong khung (thẻ `<video controls>`).
+/// Không phát được (định dạng / mạng) → nút mở bằng trình duyệt.
+#[component]
+fn VideoCard(
+    msg_id: String,
+    url: String,
+    thumb: Option<String>,
+    duration_ms: Option<u64>,
+    status: SendStatus,
+    time: Option<String>,
+) -> Element {
+    let mut playing = use_signal(|| false);
+    let mut failed = use_signal(|| false);
+    let ready = !url.is_empty();
+    rsx! {
+        div {
+            class: "relative h-[169px] w-[300px] max-w-full overflow-hidden rounded-lg bg-[#1f2329]",
+            "data-video-msg": "{msg_id}",
+            if playing() && !failed() {
+                video {
+                    class: "h-full w-full bg-black object-contain",
+                    src: "{url}",
+                    controls: true,
+                    autoplay: true,
+                    "playsinline": "true",
+                    onerror: move |_| failed.set(true),
+                }
+            } else {
+                if let Some(t) = thumb.filter(|t| !t.is_empty()) {
+                    img { class: "h-full w-full object-cover", src: "{t}", alt: "Video" }
+                }
+                if failed() {
+                    span { class: "absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/65 px-4 text-center text-white",
+                        Icon { name: I::Alert, size: 22 }
+                        span { class: "text-[13px]", "Không phát được video trong ứng dụng" }
+                        ExtLink {
+                            href: url.clone(),
+                            class: "flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-[12.5px] font-semibold hover:bg-white/25".to_string(),
+                            Icon { name: I::ExternalLink, size: 13 }
+                            "Mở bằng trình duyệt"
+                        }
+                    }
+                } else {
+                    button {
+                        class: "absolute inset-0 flex items-center justify-center",
+                        class: if ready { "cursor-pointer" } else { "cursor-default" },
+                        title: if ready { "Phát video" } else { "Đang tải video lên" },
+                        disabled: !ready,
+                        onclick: move |_| playing.set(true),
+                        span { class: "flex h-12 w-12 items-center justify-center rounded-full bg-black/50 pl-1 text-white ring-2 ring-white/70 transition hover:scale-110",
+                            if ready {
+                                Icon { name: I::Play, size: 22 }
+                            } else {
+                                Icon { name: I::Spinner, size: 22 }
+                            }
+                        }
+                    }
+                    if let Some(d) = duration_ms {
+                        span { class: "pointer-events-none absolute bottom-1.5 left-1.5 flex items-center gap-1 rounded-full bg-black/55 px-1.5 text-[11px] leading-[18px] text-white",
+                            Icon { name: I::Video, size: 12 }
+                            "{duration(d)}"
+                        }
+                    }
+                    if ready || status == SendStatus::Failed {
+                        span { class: "pointer-events-none", SendOverlay { status } }
+                    }
+                    if let Some(t) = time {
+                        span { class: "pointer-events-none absolute right-1.5 bottom-1.5 rounded-full bg-black/45 px-1.5 text-[11px] leading-[18px] text-white", "{t}" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Chú thích đầu tiên (kèm @nhắc tên) của một album.
+fn album_caption(msgs: &[Message]) -> Option<(String, Vec<Mention>)> {
+    msgs.iter().find_map(|m| match &m.content {
+        Content::Image {
+            caption: Some(c), ..
+        } if !c.trim().is_empty() => Some((c.clone(), m.mentions.clone())),
+        _ => None,
+    })
+}
+
+/// Lưới album (các ảnh liền nhau của cùng người gửi): 2 ảnh cạnh nhau; 3 ảnh = một ảnh lớn trên +
+/// hai ảnh dưới; từ 4 ảnh = lưới 2×2, ô cuối hiện "+N" khi còn ảnh. Bấm ảnh → trình xem ảnh.
+#[component]
+pub fn AlbumGrid(msgs: Vec<Message>, #[props(default)] time: Option<String>) -> Element {
+    let ui = use_ui();
+    let backend = use_backend();
+    let _ = (ui.media_rev)();
+    let thread = try_use_context::<ThreadMsgs>();
+    let n = msgs.len();
+    let extra = n.saturating_sub(4);
+    let caption = album_caption(&msgs);
+    let all = msgs.clone();
+    let open = move |id: String| {
+        let g = thread
+            .and_then(|t| Gallery::from_messages(t.0.read().iter(), &id))
+            .or_else(|| Gallery::from_messages(all.iter(), &id));
+        let mut lightbox = ui.lightbox;
+        lightbox.set(g);
+    };
+    let tiles: Vec<(usize, Message)> = msgs.iter().take(4).cloned().enumerate().collect();
+    rsx! {
+        div {
+            class: "relative grid w-[300px] max-w-full grid-cols-2 gap-0.5 overflow-hidden rounded-lg",
+            "data-album": "{n}",
+            for (i, m) in tiles {
+                {
+                    let (url, thumb) = match &m.content {
+                        Content::Image { url, thumb_url, .. } => (url.clone(), thumb_url.clone()),
+                        _ => (String::new(), None),
+                    };
+                    let src = media_src(&backend, &thumb.filter(|t| !t.is_empty()).unwrap_or(url));
+                    let ready = !src.is_empty();
+                    let size = match (n, i) {
+                        (3, 0) => "col-span-2 h-[170px]",
+                        (3, _) => "h-[130px]",
+                        _ => "h-[150px]",
+                    };
+                    let more = i == 3 && extra > 0;
+                    // "+N" mở ở ảnh đầu tiên bị ẩn.
+                    let target = if more { msgs[4].id.clone() } else { m.id.clone() };
+                    let open = open.clone();
+                    let status = m.status;
+                    rsx! {
+                        div {
+                            key: "{m.id}",
+                            class: "relative overflow-hidden bg-gray-200 {size}",
+                            class: if ready { "cursor-zoom-in" },
+                            role: "button",
+                            title: if more { "Xem thêm {extra} ảnh" } else if ready { "Xem ảnh" } else { "Đang tải ảnh lên" },
+                            onclick: move |_| {
+                                if ready {
+                                    open(target.clone());
+                                }
+                            },
+                            if ready {
+                                img { class: "h-full w-full object-cover", src: "{src}", alt: "Hình ảnh", loading: "lazy" }
+                            } else {
+                                span { class: "flex h-full w-full items-center justify-center bg-gradient-to-br from-[#e3e7ec] to-[#cdd4dc] text-gray-500 dark:from-[#2a2f36] dark:to-[#22262c]",
+                                    if status == SendStatus::Pending {
+                                        Icon { name: I::Spinner, size: 18 }
+                                    } else {
+                                        Icon { name: I::Image, size: 24, stroke: 1.5 }
+                                    }
+                                }
+                            }
+                            if more {
+                                span { class: "absolute inset-0 flex items-center justify-center bg-black/50 text-[26px] font-semibold text-white", "+{extra}" }
+                            } else if ready || status == SendStatus::Failed {
+                                SendOverlay { status }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(t) = time {
+                span { class: "pointer-events-none absolute right-1.5 bottom-1.5 rounded-full bg-black/45 px-1.5 text-[11px] leading-[18px] text-white", "{t}" }
+            }
+        }
+        if let Some((c, mentions)) = caption {
+            div { class: "mt-1.5 max-w-[300px]",
+                RichText { text: c, mentions }
+            }
+        }
     }
 }
 

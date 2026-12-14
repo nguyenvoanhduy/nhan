@@ -282,7 +282,7 @@ impl Inner {
     // ------------------------------------------------------------ bình chọn
 
     /// Bản gửi cho giao diện: bình chọn ẩn danh không lộ người chọn.
-    fn poll_view(&self, id: u64) -> BResult<PollDetail> {
+    pub(super) fn poll_view(&self, id: u64) -> BResult<PollDetail> {
         let mut p = self
             .polls
             .borrow()

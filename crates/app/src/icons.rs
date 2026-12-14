@@ -78,6 +78,8 @@ pub enum I {
     Board,
     UserX,
     User,
+    Pause,
+    Mic,
 }
 
 #[component]
@@ -208,6 +210,16 @@ pub fn Icon(
         I::Play => rsx! {
             path { d: "M6 3l14 9-14 9V3z" }
         },
+        I::Pause => rsx! {
+            rect { x: "6", y: "4", width: "4", height: "16", rx: "1" }
+            rect { x: "14", y: "4", width: "4", height: "16", rx: "1" }
+        },
+        I::Mic => rsx! {
+            path { d: "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" }
+            path { d: "M19 10v2a7 7 0 0 1-14 0v-2" }
+            path { d: "M12 19v3" }
+        },
+
         I::Link => rsx! {
             path { d: "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" }
             path { d: "M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" }

@@ -3,7 +3,9 @@
 // [phần]: "core" (đăng nhập, chat, phase 4) | "media" (phase 5: ảnh/tệp/sticker/xem ảnh)
 //         | "phase6" (danh bạ, nhóm, tìm trong hội thoại, cài đặt, giao diện tối)
 //         | "phase65" (bình chọn, danh thiếp, vị trí, nhắc hẹn, trang cá nhân, quản trị nhóm theo vai
-//           trò, bảng tin, thẻ phân loại, lưu về máy, giao diện tối) | bỏ trống = tất cả.
+//           trò, bảng tin, thẻ phân loại, lưu về máy, giao diện tối)
+//         | "phase66" (album + chú thích, video, ghi âm/tin thoại, thêm phương án bình chọn, thanh
+//           ghim, hộp thoại từ panel thông tin, giao diện tối) | bỏ trống = tất cả.
 // Cờ dev của MockBackend nằm trong hash URL: #logged-in, #qr-wait, #qr-scanned, #qr-expired,
 // #qr-declined, #qr-error, #kicked, #offline (xem crates/app/src/backend/mock.rs).
 import { chromium } from "@playwright/test";
@@ -819,6 +821,309 @@ async function phase65Flow() {
   await shot(p, "dark-my-profile-edit");
 }
 
+// --- Phase 6.6: album + chú thích, video, tin nhắn thoại, thêm phương án, thanh ghim
+async function phase66Flow() {
+  // Micro giả của Chromium (tiếng bíp), tự cho phép quyền micro.
+  const b = await chromium.launch({
+    args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream"],
+  });
+  const open66 = async (hash, init) => {
+    const ctx = await b.newContext({ viewport: { width: 1440, height: 860 } });
+    const page = await ctx.newPage();
+    if (init) await page.addInitScript(init);
+    page.on("pageerror", (e) => errors.push(`66 ${hash}: ${e.message}`));
+    page.on("console", (m) => m.type() === "error" && errors.push(`66 ${hash}: ${m.text()}`));
+    await page.goto(`${base}/${hash}`, { waitUntil: "networkidle" });
+    return page;
+  };
+  const p = await open66("#logged-in");
+  await wait(p, 1500);
+  const convItem = (name) => p.locator("aside .group").filter({ hasText: name }).first();
+  const box = p.locator("#composer-input");
+  const scroll = p.locator("#msg-scroll");
+
+  // MediaRecorder trong Chromium của Playwright.
+  const support = await p.evaluate(() =>
+    Object.fromEntries(
+      [
+        "audio/mp4;codecs=mp4a.40.2",
+        "audio/mp4",
+        "audio/webm;codecs=opus",
+        "audio/webm",
+        "video/webm;codecs=vp8",
+      ].map((t) => [t, window.MediaRecorder ? MediaRecorder.isTypeSupported(t) : "no MediaRecorder"]),
+    ),
+  );
+  console.log("MediaRecorder.isTypeSupported:", JSON.stringify(support));
+
+  // Ảnh PNG thật vẽ bằng canvas.
+  const png = async (hue, label, w = 640, h = 420) =>
+    Buffer.from(
+      await p.evaluate(
+        ([hue, label, w, h]) => {
+          const c = document.createElement("canvas");
+          c.width = w;
+          c.height = h;
+          const g = c.getContext("2d");
+          const grad = g.createLinearGradient(0, 0, w, h);
+          grad.addColorStop(0, `hsl(${hue},80%,70%)`);
+          grad.addColorStop(1, `hsl(${(hue + 60) % 360},70%,45%)`);
+          g.fillStyle = grad;
+          g.fillRect(0, 0, w, h);
+          g.fillStyle = "#fff";
+          g.font = `bold ${Math.round(h / 8)}px sans-serif`;
+          g.fillText(label, 24, h / 5);
+          return c.toDataURL("image/png").split(",")[1];
+        },
+        [hue, label, w, h],
+      ),
+      "base64",
+    );
+
+  // Album nhận được: 6 ảnh (+2), video, tin thoại.
+  await convItem("Lê Thu Hà").click();
+  await wait(p, 1200);
+  await shot(p, "album-6");
+  await p.locator("[data-album='6'] [title='Xem thêm 2 ảnh']").click();
+  await wait(p, 400);
+  await shot(p, "album-lightbox");
+  await p.keyboard.press("Escape");
+  const thVideo = p.locator("[data-video-msg]").first();
+  await thVideo.locator("button[title='Phát video']").click();
+  await wait(p, 1500);
+  await shot(p, "video-unplayable");
+
+  await convItem("Gia đình").click();
+  await wait(p, 1000);
+  await p.locator("[data-album='3']").scrollIntoViewIfNeeded();
+  await shot(p, "album-3-caption");
+
+  // Nhóm: thanh ghim, album 2 ảnh, tin thoại phát được, thêm phương án.
+  await convItem("Nhóm Dự án Rust").click();
+  await wait(p, 1200);
+  await shot(p, "pinned-bar");
+  await p.locator("[data-testid='pinned-bar'] button[aria-expanded]").click();
+  await wait(p, 300);
+  await shot(p, "pinned-list");
+  await p.locator("[data-testid='pinned-bar'] [role='listitem']").last().click();
+  await wait(p, 900);
+  await shot(p, "pinned-jump");
+  await p.locator("[data-testid='pinned-bar'] [title='Mở bảng tin nhóm']").click();
+  await wait(p, 800);
+  await shot(p, "pinned-open-board");
+  await p.locator("main header [title='Thông tin hội thoại']").click();
+  await scroll.evaluate((el) => (el.scrollTop = 0));
+  await wait(p, 300);
+
+  await p.locator("[data-album='2']").scrollIntoViewIfNeeded();
+  await shot(p, "album-2-caption");
+  const voice = p.locator("[data-voice-msg]").first();
+  await voice.scrollIntoViewIfNeeded();
+  await voice.locator("button[title='Nghe tin nhắn thoại']").click();
+  await wait(p, 1300);
+  await shot(p, "voice-playing");
+  await wait(p, 2600);
+
+  const poll = p.locator("#msg-scroll [data-poll='501']");
+  await poll.scrollIntoViewIfNeeded();
+  await poll.getByRole("button", { name: "Thêm phương án" }).click();
+  await wait(p, 200);
+  await poll.locator("[data-new-option]").fill("thứ hai, 20:00");
+  await wait(p, 100);
+  await shot(p, "poll-add-dup");
+  await poll.locator("[data-new-option]").fill("Thứ Bảy, 9:00 sáng");
+  await shot(p, "poll-add-input");
+  await poll.locator("[data-new-option]").press("Enter");
+  await wait(p, 800);
+  await poll.scrollIntoViewIfNeeded();
+  await shot(p, "poll-added");
+
+  // Gửi album 4 ảnh + chú thích có @nhắc tên.
+  await p.locator("#pick-image").setInputFiles([
+    { name: "ha-long-1.png", mimeType: "image/png", buffer: await png(190, "Hạ Long 1") },
+    { name: "ha-long-2.png", mimeType: "image/png", buffer: await png(130, "Hạ Long 2", 420, 560) },
+    { name: "ha-long-3.png", mimeType: "image/png", buffer: await png(40, "Hạ Long 3") },
+    { name: "ha-long-4.png", mimeType: "image/png", buffer: await png(260, "Hạ Long 4") },
+  ]);
+  await wait(p, 400);
+  await box.click();
+  await box.pressSequentially("@Min");
+  await wait(p, 300);
+  await box.press("Enter");
+  await box.pressSequentially("xem album chuyến đi nhé");
+  await wait(p, 200);
+  await shot(p, "tray-caption");
+  await box.press("Enter");
+  await wait(p, 300);
+  await shot(p, "album-sending");
+  await wait(p, 4500);
+  await shot(p, "album-4-sent");
+
+  // Video: tạo WebM thật bằng canvas + MediaRecorder rồi chọn như tệp.
+  const webm = Buffer.from(
+    await p.evaluate(async () => {
+      const c = document.createElement("canvas");
+      c.width = 640;
+      c.height = 360;
+      const g = c.getContext("2d");
+      const rec = new MediaRecorder(c.captureStream(30), { mimeType: "video/webm;codecs=vp8" });
+      const chunks = [];
+      rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      let f = 0;
+      const draw = () => {
+        g.fillStyle = `hsl(${(f * 6) % 360},70%,50%)`;
+        g.fillRect(0, 0, 640, 360);
+        g.fillStyle = "#fff";
+        g.font = "bold 56px sans-serif";
+        g.fillText(`Nhắn demo ${(f / 30).toFixed(1)}s`, 40, 200);
+        f++;
+      };
+      draw();
+      rec.start(100);
+      const iv = setInterval(draw, 33);
+      await new Promise((r) => setTimeout(r, 2200));
+      clearInterval(iv);
+      const done = new Promise((r) => (rec.onstop = r));
+      rec.stop();
+      await done;
+      const blob = new Blob(chunks, { type: "video/webm" });
+      return await new Promise((ok) => {
+        const r = new FileReader();
+        r.onload = () => ok(String(r.result).split(",")[1]);
+        r.readAsDataURL(blob);
+      });
+    }),
+    "base64",
+  );
+  await p.locator("#pick-file").setInputFiles([{ name: "clip-demo.webm", mimeType: "video/webm", buffer: webm }]);
+  await wait(p, 200);
+  await shot(p, "video-tray-probing");
+  await p.locator("[data-video-chip='ready']").waitFor({ timeout: 15000 });
+  await box.fill("Clip demo giao diện mới");
+  await wait(p, 200);
+  await shot(p, "video-tray");
+  await box.press("Enter");
+  await wait(p, 400);
+  await shot(p, "video-sending");
+  await wait(p, 3000);
+  await shot(p, "video-sent");
+  await p.locator("[data-video-msg]").last().locator("button[title='Phát video']").click();
+  await wait(p, 1200);
+  await shot(p, "video-playing");
+
+  // Thả 3 ảnh vào khung tin nhắn → gửi ngay thành album (không chú thích).
+  const drops = [
+    (await png(320, "Thả 1", 500, 360)).toString("base64"),
+    (await png(20, "Thả 2", 500, 360)).toString("base64"),
+    (await png(90, "Thả 3", 360, 500)).toString("base64"),
+  ];
+  await p.evaluate((list) => {
+    const dt = new DataTransfer();
+    list.forEach((b64, i) => {
+      const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      dt.items.add(new File([bytes], `tha-${i + 1}.png`, { type: "image/png" }));
+    });
+    const main = document.querySelector("main");
+    main.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt }));
+    main.dispatchEvent(new DragEvent("drop", { bubbles: true, cancelable: true, dataTransfer: dt }));
+  }, drops);
+  await wait(p, 4000);
+  await shot(p, "drop-album");
+
+  // Ghi âm (micro giả) → gửi.
+  await p.locator("[data-testid='mic-button']").click();
+  await wait(p, 2600);
+  await shot(p, "recording");
+  await p.locator("[data-testid='voice-recorder'] button[title='Dừng và gửi']").click();
+  await wait(p, 400);
+  await shot(p, "voice-sending");
+  await wait(p, 1800);
+  await shot(p, "voice-sent");
+  const sentVoice = p.locator("[data-voice-msg]").last();
+  await sentVoice.locator("button[title='Nghe tin nhắn thoại']").click();
+  await wait(p, 900);
+  await shot(p, "voice-sent-playing");
+  const recMime = await sentVoice.locator("audio").evaluate((a) => a.src.slice(0, 30));
+  console.log("Tin thoại đã ghi:", recMime);
+
+  // Huỷ ghi âm; đổi hội thoại khi đang ghi → huỷ.
+  await p.locator("[data-testid='mic-button']").click();
+  await wait(p, 1200);
+  await p.locator("[data-testid='voice-recorder'] button[title='Huỷ ghi âm']").click();
+  await wait(p, 300);
+  await p.locator("[data-testid='mic-button']").click();
+  await wait(p, 1000);
+  await convItem("Minh Anh").click();
+  await wait(p, 600);
+  const live = await p.evaluate(() => String(window.__nhanRec));
+  console.log("Sau khi đổi hội thoại khi đang ghi: __nhanRec =", live, "(null = đã huỷ)");
+  await shot(p, "recording-cancelled-switch");
+
+  // Hộp thoại mở từ panel thông tin phủ cả nav rail.
+  await convItem("Nhóm Dự án Rust").click();
+  await wait(p, 900);
+  await p.locator("main header [title='Thông tin hội thoại']").click();
+  await wait(p, 600);
+  const leave = p.locator("aside").getByRole("button", { name: "Rời nhóm" });
+  await leave.scrollIntoViewIfNeeded();
+  await leave.click();
+  await wait(p, 300);
+  await shot(p, "panel-modal");
+  await p.getByRole("dialog").getByRole("button", { name: "Huỷ" }).click();
+  await p.locator("main header [title='Thông tin hội thoại']").click();
+
+  // Giao diện tối.
+  await p.locator("nav [title='Cài đặt']").click();
+  await wait(p, 300);
+  await p.getByRole("radio", { name: /Tối/ }).click();
+  await p.locator("nav [title='Tin nhắn']").click();
+  await wait(p, 300);
+  await convItem("Lê Thu Hà").click();
+  await wait(p, 1000);
+  await shot(p, "dark-album-video-voice");
+  await convItem("Nhóm Dự án Rust").click();
+  await wait(p, 1000);
+  await shot(p, "dark-sent-media");
+  await p.locator("[data-testid='pinned-bar'] button[aria-expanded]").click();
+  await wait(p, 300);
+  await shot(p, "dark-pinned-list");
+  await p.keyboard.press("Escape");
+  await p.locator("[data-testid='pinned-bar'] button[aria-expanded]").click();
+  const dpoll = p.locator("#msg-scroll [data-poll='501']");
+  await dpoll.scrollIntoViewIfNeeded();
+  await dpoll.getByRole("button", { name: "Thêm phương án" }).click();
+  await dpoll.locator("[data-new-option]").fill("Chủ Nhật");
+  await shot(p, "dark-poll-add");
+  await dpoll.locator("[data-new-option]").press("Escape");
+  await p.locator("#pick-image").setInputFiles([
+    { name: "a.png", mimeType: "image/png", buffer: await png(200, "Một") },
+    { name: "b.png", mimeType: "image/png", buffer: await png(330, "Hai") },
+  ]);
+  await p.locator("#pick-file").setInputFiles([{ name: "clip-2.webm", mimeType: "video/webm", buffer: webm }]);
+  await p.locator("[data-video-chip='ready']").waitFor({ timeout: 15000 });
+  await box.fill("Chú thích cho album");
+  await shot(p, "dark-tray-caption");
+  await p.getByRole("button", { name: "Bỏ tất cả" }).click();
+  await box.fill("");
+  await p.locator("[data-testid='mic-button']").click();
+  await wait(p, 2000);
+  await shot(p, "dark-recording");
+  await p.locator("[data-testid='voice-recorder'] button[title='Huỷ ghi âm']").click();
+
+  // Bị từ chối quyền micro → thông báo.
+  const q = await open66("#logged-in", () => {
+    navigator.mediaDevices.getUserMedia = () =>
+      Promise.reject(new DOMException("Permission denied", "NotAllowedError"));
+  });
+  await wait(q, 1500);
+  await q.locator("aside .group").filter({ hasText: "Minh Anh" }).first().click();
+  await wait(q, 800);
+  await q.locator("[data-testid='mic-button']").click();
+  await wait(q, 600);
+  await shot(q, "mic-denied");
+  await b.close();
+}
+
 if (part === "all" || part === "media") {
   await mediaFlow();
 }
@@ -829,6 +1134,10 @@ if (part === "all" || part === "phase6") {
 
 if (part === "all" || part === "phase65") {
   await phase65Flow();
+}
+
+if (part === "all" || part === "phase66") {
+  await phase66Flow();
 }
 
 console.log(errors.length ? `Lỗi console:\n${errors.join("\n")}` : "Không có lỗi console");

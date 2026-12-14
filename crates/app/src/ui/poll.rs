@@ -1,5 +1,6 @@
-//! Bình chọn nhóm: thẻ bình chọn (trong tin nhắn và bảng tin) — bỏ phiếu, xem chi tiết người
-//! chọn, khoá — và hộp thoại "Tạo bình chọn".
+//! Bình chọn nhóm: thẻ bình chọn (trong tin nhắn và bảng tin) — bỏ phiếu, thêm phương án (khi
+//! bình chọn cho phép / mình là người tạo), xem chi tiết người chọn, khoá — và hộp thoại
+//! "Tạo bình chọn".
 
 use dioxus::prelude::*;
 use shared::model::{GroupRole, NewPoll, PollDetail};
@@ -46,6 +47,131 @@ pub fn next_choice(p: &PollDetail, option: u64) -> Vec<u64> {
         Vec::new()
     } else {
         vec![option]
+    }
+}
+
+/// Mình thêm được phương án không: bình chọn chưa khoá và (cho phép thêm hoặc mình là người tạo).
+pub fn can_add_option(p: &PollDetail, own: Option<&str>) -> bool {
+    !is_closed(p)
+        && (p.allow_add_option || (p.creator_id.is_some() && p.creator_id.as_deref() == own))
+}
+
+/// Lỗi của phương án mới (rỗng, trùng phương án đã có) — `None` = hợp lệ.
+fn new_option_problem(p: &PollDetail, text: &str) -> Option<&'static str> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Some("Nhập nội dung phương án");
+    }
+    let key = crate::util::fold(t);
+    if p.options
+        .iter()
+        .any(|o| crate::util::fold(o.text.trim()) == key)
+    {
+        return Some("Phương án này đã có");
+    }
+    None
+}
+
+/// "Thêm phương án": nút → ô nhập (Enter thêm, Esc huỷ) → `Backend::add_poll_options`.
+#[component]
+fn AddPollOption(detail: PollDetail, on_added: EventHandler<PollDetail>) -> Element {
+    let backend = use_backend();
+    let ui = use_ui();
+    let mut adding = use_signal(|| false);
+    let mut text = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let poll_id = detail.id;
+    let problem = new_option_problem(&detail, &text());
+    let typed = !text().trim().is_empty();
+    let submit = {
+        let detail = detail.clone();
+        move || {
+            let t = text.peek().trim().to_string();
+            if *busy.peek() {
+                return;
+            }
+            if let Some(p) = new_option_problem(&detail, &t) {
+                ui.toast(p);
+                return;
+            }
+            busy.set(true);
+            let backend = backend.clone();
+            spawn(async move {
+                let res = backend.add_poll_options(poll_id, vec![t]).await;
+                busy.set(false);
+                match res {
+                    Ok(d) => {
+                        text.set(String::new());
+                        adding.set(false);
+                        on_added.call(d);
+                    }
+                    Err(e) => ui.toast(format!("Không thêm được phương án: {e}")),
+                }
+            });
+        }
+    };
+    let mut submit_key = submit.clone();
+    let mut submit_click = submit;
+    if !adding() {
+        return rsx! {
+            button {
+                class: "mt-1.5 flex w-full items-center gap-1.5 rounded-md border border-dashed border-gray-300 px-2.5 py-1.5 text-left text-[13.5px] font-medium text-primary hover:border-primary hover:bg-primary-soft dark:border-white/20",
+                onclick: move |_| adding.set(true),
+                Icon { name: I::Plus, size: 15 }
+                "Thêm phương án"
+            }
+        };
+    }
+    rsx! {
+        div { class: "mt-1.5 flex items-center gap-1.5",
+            input {
+                class: "h-9 min-w-0 flex-1 rounded-md border border-line bg-surface px-2.5 text-[14px] text-gray-900 outline-none placeholder:text-gray-400 focus:border-primary",
+                placeholder: "Phương án mới",
+                aria_label: "Phương án mới",
+                maxlength: "{OPTION_MAX}",
+                autofocus: true,
+                "data-new-option": "{poll_id}",
+                value: "{text}",
+                disabled: busy(),
+                oninput: move |e| text.set(e.value()),
+                onmounted: move |e| async move {
+                    let _ = e.set_focus(true).await;
+                },
+                onkeydown: move |e| match e.key() {
+                    Key::Enter if !e.is_composing() => {
+                        e.prevent_default();
+                        submit_key();
+                    }
+                    Key::Escape => {
+                        adding.set(false);
+                        text.set(String::new());
+                    }
+                    _ => {}
+                },
+            }
+            button {
+                class: "flex h-9 shrink-0 items-center gap-1 rounded-md bg-primary px-3 text-[13.5px] font-semibold text-white hover:bg-primary-dark disabled:cursor-default disabled:opacity-50",
+                disabled: problem.is_some() || busy(),
+                title: if typed { problem.unwrap_or("Thêm phương án") } else { "Thêm phương án" },
+                onclick: move |_| submit_click(),
+                if busy() {
+                    Icon { name: I::Spinner, size: 14 }
+                }
+                "Thêm"
+            }
+            button {
+                class: "shrink-0 rounded-md p-1.5 text-gray-500 hover:bg-gray-100",
+                title: "Huỷ",
+                onclick: move |_| {
+                    adding.set(false);
+                    text.set(String::new());
+                },
+                Icon { name: I::X, size: 16 }
+            }
+        }
+        if typed && problem.is_some() {
+            div { class: "mt-1 text-[12px] text-red-600 dark:text-red-300", "{problem.unwrap_or_default()}" }
+        }
     }
 }
 
@@ -161,6 +287,7 @@ pub fn PollCard(poll_id: u64, question: String) -> Element {
     };
     let closed = is_closed(&d);
     let total = d.total_voters;
+    let can_add = can_add_option(&d, backend.own_id().as_deref());
     rsx! {
         div { class: "w-[300px] max-w-full", "data-poll": "{poll_id}",
             {head}
@@ -203,6 +330,9 @@ pub fn PollCard(poll_id: u64, question: String) -> Element {
                     }
                 }
             }
+            if can_add {
+                AddPollOption { detail: d.clone(), on_added: move |nd| detail.set(Some(nd)) }
+            }
             div { class: "mt-2 flex items-center justify-between gap-2 text-[12.5px] text-gray-500",
                 span {
                     if total == 0 { "Chưa có ai bình chọn" } else { "{total} người đã bình chọn" }
@@ -215,14 +345,18 @@ pub fn PollCard(poll_id: u64, question: String) -> Element {
             }
         }
         if show_detail() {
-            PollDetailDialog { detail: d.clone(), open: show_detail }
+            PollDetailDialog { detail: d.clone(), open: show_detail, on_added: move |nd| detail.set(Some(nd)) }
         }
     }
 }
 
 /// Chi tiết bình chọn: người chọn từng phương án (trừ ẩn danh), khoá bình chọn.
 #[component]
-fn PollDetailDialog(detail: PollDetail, open: Signal<bool>) -> Element {
+fn PollDetailDialog(
+    detail: PollDetail,
+    open: Signal<bool>,
+    on_added: EventHandler<PollDetail>,
+) -> Element {
     let backend = use_backend();
     let ui = use_ui();
     let mut open = open;
@@ -245,6 +379,7 @@ fn PollDetailDialog(detail: PollDetail, open: Signal<bool>) -> Element {
             || my_role(&backend, &detail.group_id) != GroupRole::Member);
     let total = detail.total_voters;
     let poll_id = detail.id;
+    let can_add = can_add_option(&detail, own.as_deref());
 
     let lock = {
         let backend = backend.clone();
@@ -324,6 +459,11 @@ fn PollDetailDialog(detail: PollDetail, open: Signal<bool>) -> Element {
                                 }
                             }
                         }
+                    }
+                }
+                if can_add {
+                    div { class: "mt-3 border-t border-line pt-3",
+                        AddPollOption { detail: detail.clone(), on_added }
                     }
                 }
             }

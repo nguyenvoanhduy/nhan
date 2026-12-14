@@ -170,8 +170,10 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
     let section = "border-b-[6px] border-gray-100 px-4 py-3";
 
     rsx! {
-        // Màn hình hẹp (< 1280px): panel nổi đè lên khung chat.
-        aside { class: "scroll-thin z-20 flex w-[344px] shrink-0 flex-col overflow-y-auto border-l border-line bg-surface max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:shadow-2xl",
+        // Màn hình hẹp (< 1280px): panel nổi đè lên khung chat. Panel (z-20) tạo một lớp xếp chồng
+        // riêng nên hộp thoại mở từ đây (`Modal`, z-[65]) bị kẹt dưới nav rail (z-30) → khi có hộp
+        // thoại bên trong thì nâng cả panel lên trên (`:has([role=dialog])`).
+        aside { class: "scroll-thin z-20 has-[[role=dialog]]:z-[66] flex w-[344px] shrink-0 flex-col overflow-y-auto border-l border-line bg-surface max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:shadow-2xl",
             div { class: "relative flex h-[68px] shrink-0 items-center justify-center border-b border-line text-[16px] font-semibold",
                 if group { "Thông tin nhóm" } else { "Thông tin hội thoại" }
                 button {

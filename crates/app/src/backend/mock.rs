@@ -28,12 +28,17 @@
 //! Media (giống Core): tin "đang gửi" phát trước với URL rỗng, tải lên xong phát lại cùng id cục
 //! bộ với URL thật (`data:` URL dựng từ chính bytes), rồi `MessageConfirmed`. Chỉ jpg/png/webp
 //! gửi dạng ảnh; GIF và loại khác gửi dạng tệp. Tệp có tên chứa `loi` giả lập gửi lỗi. Sticker là mặt cười SVG (`stickers.rs`), tìm theo từ khoá không dấu.
+//!
+//! Phase 6.6 (`rich.rs`): album ảnh + chú thích (chú thích ở ảnh đầu), tin video, tin nhắn thoại
+//! (cùng cách "tải lên" như trên), thêm phương án bình chọn. Dữ liệu mẫu có album 2/3/6 ảnh
+//! (Dự án Rust, Gia đình, Lê Thu Hà), tin thoại phát được (`data:` WAV, Dự án Rust), video.
 
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
 mod data;
 mod extra;
 mod qr;
+mod rich;
 mod stickers;
 
 use std::cell::{Cell, RefCell};
@@ -1503,6 +1508,70 @@ impl Backend for MockBackend {
 
     fn labels(&self) -> Vec<Label> {
         self.inner.labels()
+    }
+
+    // ------------------------------------------------------------ Phase 6.6 (xem `rich.rs`)
+
+    fn send_media(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        images: Vec<OutgoingFile>,
+        caption: Option<String>,
+        mentions: Vec<Mention>,
+    ) -> BoxFut<'_, BResult<Vec<Message>>> {
+        Box::pin(self.inner.clone().send_media(
+            thread_id.to_string(),
+            kind,
+            images,
+            caption,
+            mentions,
+        ))
+    }
+
+    fn send_video(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        video: OutgoingFile,
+        thumb: OutgoingFile,
+        duration_ms: u64,
+        width: u32,
+        height: u32,
+        caption: Option<String>,
+    ) -> BoxFut<'_, BResult<Message>> {
+        Box::pin(self.inner.clone().send_video(
+            thread_id.to_string(),
+            kind,
+            video,
+            thumb,
+            duration_ms,
+            width,
+            height,
+            caption,
+        ))
+    }
+
+    fn send_voice(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        audio: OutgoingFile,
+        duration_ms: u64,
+    ) -> BoxFut<'_, BResult<Message>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .send_voice(thread_id.to_string(), kind, audio, duration_ms),
+        )
+    }
+
+    fn add_poll_options(
+        &self,
+        poll_id: u64,
+        options: Vec<String>,
+    ) -> BoxFut<'_, BResult<PollDetail>> {
+        Box::pin(self.inner.clone().add_poll_options(poll_id, options))
     }
 
     fn set_conversation_label(

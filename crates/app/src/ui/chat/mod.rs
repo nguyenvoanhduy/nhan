@@ -1,13 +1,17 @@
-//! Khung chat của một hội thoại: header, tìm trong hội thoại, danh sách tin (cuộn vô hạn lên
-//! trên), ô soạn tin, kéo-thả tệp để gửi.
+//! Khung chat của một hội thoại: header, thanh tin ghim (nhóm), tìm trong hội thoại, danh sách
+//! tin (cuộn vô hạn lên trên; ảnh liền nhau gom thành album), ô soạn tin (ghi âm tin thoại),
+//! kéo-thả tệp để gửi.
 
 mod attach;
 mod bubble;
 mod composer;
 mod content;
 mod mention;
+mod pinned;
 mod search;
 mod sticker;
+mod video;
+mod voice;
 
 use dioxus::html::HasFileData;
 use dioxus::prelude::*;
@@ -21,6 +25,7 @@ use self::attach::{Attachment, DropOverlay};
 use self::bubble::{Bubble, Status};
 use self::composer::Composer;
 pub use self::content::ExtLink;
+use self::pinned::PinnedBar;
 use self::search::ThreadSearch;
 use super::avatar::Avatar;
 use super::format::{day_label, same_local_day};
@@ -41,6 +46,8 @@ const DRAG_LEAVE_MS: u32 = 600;
 const JUMP_MAX_PAGES: usize = 10;
 /// Hai tin liên tiếp cùng người gửi cách nhau quá 5 phút thì tách nhóm.
 const GROUP_GAP_SECS: i64 = 5 * 60;
+/// Ảnh liền nhau của cùng người gửi cách nhau không quá chừng này thì gom thành album.
+const ALBUM_GAP_SECS: i64 = 60;
 
 /// Các tin đang tải của hội thoại mở (context, để trình xem ảnh duyệt trước/sau).
 #[derive(Clone, Copy)]
@@ -278,6 +285,8 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
         }
     };
     let mut jump_search = jump_to.clone();
+    let mut jump_pin = jump_to.clone();
+    let jump_pinned = move |target: String| jump_pin(target);
     let jump = move |target: Message| jump_search(target.id);
     // Bảng tin nhóm yêu cầu nhảy tới một tin ghim.
     use_effect({
@@ -313,35 +322,53 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
     };
 
     let list = msgs.read();
-    let last_own = list.iter().rposition(|m| m.is_self);
-    let rows = list.iter().enumerate().map(|(i, m)| {
-        let prev = i.checked_sub(1).and_then(|j| list.get(j));
-        let next = list.get(i + 1);
-        let new_day = prev.is_none_or(|p| !same_local_day(p.sent_at, m.sent_at));
-        let first = new_day || prev.is_none_or(|p| !same_cluster(p, m));
-        let last =
-            next.is_none_or(|n| !same_cluster(m, n) || !same_local_day(m.sent_at, n.sent_at));
-        let status = if m.status == SendStatus::Failed {
-            Some(Status::Failed)
-        } else if Some(i) == last_own && i + 1 == list.len() {
-            Some(match m.status {
-                SendStatus::Pending => Status::Pending,
-                _ if seen().as_deref() == Some(m.id.as_str()) => Status::Seen,
-                _ => Status::Sent,
-            })
-        } else {
-            None
-        };
-        (
-            new_day.then(|| day_label(m.sent_at)),
-            m.clone(),
-            first,
-            last,
-            status,
-        )
-    });
-    let rows: Vec<_> = rows.collect();
+    let last_is_own = list.last().is_some_and(|m| m.is_self);
+    let items = rows_of(&list);
     drop(list);
+    let n_items = items.len();
+    let rows: Vec<_> = (0..n_items)
+        .map(|i| {
+            let item = &items[i];
+            let head = &item[0];
+            let tail = &item[item.len() - 1];
+            let prev = i.checked_sub(1).map(|j| &items[j][items[j].len() - 1]);
+            let next = items.get(i + 1).map(|it| &it[0]);
+            let new_day = prev.is_none_or(|p| !same_local_day(p.sent_at, head.sent_at));
+            let first = new_day || prev.is_none_or(|p| !same_cluster(p, head));
+            let last = next
+                .is_none_or(|n| !same_cluster(tail, n) || !same_local_day(tail.sent_at, n.sent_at));
+            let status = if item.iter().any(|m| m.status == SendStatus::Failed) {
+                Some(Status::Failed)
+            } else if i + 1 == n_items && last_is_own {
+                let seen_id = seen();
+                Some(if item.iter().any(|m| m.status == SendStatus::Pending) {
+                    Status::Pending
+                } else if item
+                    .iter()
+                    .any(|m| seen_id.as_deref() == Some(m.id.as_str()))
+                {
+                    Status::Seen
+                } else {
+                    Status::Sent
+                })
+            } else {
+                None
+            };
+            let album = if item.len() > 1 {
+                item.clone()
+            } else {
+                Vec::new()
+            };
+            (
+                new_day.then(|| day_label(head.sent_at)),
+                head.clone(),
+                album,
+                first,
+                last,
+                status,
+            )
+        })
+        .collect();
 
     let header_btn = "rounded-md p-2 text-gray-600 hover:bg-gray-100";
     let mut show_info = ui.show_info;
@@ -448,6 +475,9 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
             if searching() {
                 ThreadSearch { id: id.clone(), open: searching, on_jump: jump }
             }
+            if group {
+                PinnedBar { group_id: id.clone(), on_jump: jump_pinned }
+            }
 
             // Khung tin nhắn + lớp phủ "Thả để gửi ngay" (chỉ phủ phần này, không phủ ô soạn tin).
             div { class: "relative flex min-h-0 flex-1 flex-col",
@@ -472,11 +502,12 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                     } else {
                         ThreadStart { title: title.clone(), group }
                     }
-                    for (day, m, first, last, status) in rows {
+                    for (day, m, album, first, last, status) in rows {
                         Bubble {
                             key: "{m.id}",
                             day,
                             msg: m,
+                            album,
                             group,
                             first,
                             last,
@@ -528,6 +559,39 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
             }
         }
     }
+}
+
+/// Ảnh có thể vào album: chưa thu hồi, không trích dẫn.
+fn album_photo(m: &Message) -> bool {
+    matches!(m.content, Content::Image { .. }) && !m.recalled && m.quote.is_none()
+}
+
+fn has_caption(m: &Message) -> bool {
+    matches!(&m.content, Content::Image { caption: Some(c), .. } if !c.trim().is_empty())
+}
+
+/// Gom danh sách tin thành các dòng hiển thị: một tin, hoặc một album — các ảnh liền nhau của
+/// cùng người gửi, cách nhau ≤ 1 phút, cùng ngày, tối đa một chú thích. (Hợp đồng không có
+/// `groupLayoutId` của Zalo nên nhận biết album theo cách này.)
+fn rows_of(list: &[Message]) -> Vec<Vec<Message>> {
+    let mut out: Vec<Vec<Message>> = Vec::new();
+    for m in list {
+        if let Some(cur) = out.last_mut() {
+            let prev = &cur[cur.len() - 1];
+            let joins = album_photo(prev)
+                && album_photo(m)
+                && prev.sender_id == m.sender_id
+                && (m.sent_at - prev.sent_at).whole_seconds().abs() <= ALBUM_GAP_SECS
+                && same_local_day(prev.sent_at, m.sent_at)
+                && !(has_caption(m) && cur.iter().any(has_caption));
+            if joins {
+                cur.push(m.clone());
+                continue;
+            }
+        }
+        out.push(vec![m.clone()]);
+    }
+    out
 }
 
 fn same_cluster(a: &Message, b: &Message) -> bool {
@@ -592,6 +656,68 @@ mod tests {
             status: SendStatus::Pending,
             sent_at: crate::util::now(),
         }
+    }
+
+    fn photo(id: &str, sender: &str, secs: i64, caption: Option<&str>) -> Message {
+        Message {
+            sender_id: sender.into(),
+            content: Content::Image {
+                url: format!("https://x/{id}.jpg"),
+                thumb_url: None,
+                width: None,
+                height: None,
+                caption: caption.map(Into::into),
+            },
+            status: SendStatus::Sent,
+            sent_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_000 + secs)
+                .expect("mốc hợp lệ"),
+            ..msg(id)
+        }
+    }
+
+    #[test]
+    fn consecutive_photos_become_albums() {
+        let mut recalled = photo("r", "a", 21, None);
+        recalled.recalled = true;
+        let list = vec![
+            photo("1", "a", 0, Some("chú thích")),
+            photo("2", "a", 10, None),
+            photo("3", "a", 40, None),
+            // Người khác → album mới.
+            photo("4", "b", 41, None),
+            photo("5", "b", 42, None),
+            // Cách quá 1 phút → tách.
+            photo("6", "b", 200, None),
+            // Tin chữ chen giữa.
+            Message {
+                sent_at: time::OffsetDateTime::from_unix_timestamp(1_800_000_201)
+                    .expect("mốc hợp lệ"),
+                sender_id: "b".into(),
+                ..msg("t")
+            },
+            photo("7", "b", 202, Some("một")),
+            // Album đã có chú thích → ảnh có chú thích khác mở album mới.
+            photo("8", "b", 203, Some("hai")),
+            photo("9", "b", 204, None),
+            recalled,
+        ];
+        let grouped = rows_of(&list);
+        let rows: Vec<Vec<&str>> = grouped
+            .iter()
+            .map(|r| r.iter().map(|m| m.id.as_str()).collect())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![
+                vec!["1", "2", "3"],
+                vec!["4", "5"],
+                vec!["6"],
+                vec!["t"],
+                vec!["7"],
+                vec!["8", "9"],
+                vec!["r"],
+            ]
+        );
     }
 
     #[test]

@@ -1,9 +1,10 @@
 //! Một dòng tin nhắn: ảnh đại diện, bong bóng, trích dẫn, reaction, trạng thái, thao tác khi rê chuột.
+//! Album (`album` ≥ 2 ảnh) hiển thị thành một lưới; thu hồi / xoá áp cho cả album.
 
 use dioxus::prelude::*;
 use shared::model::{Content, Message, SendStatus};
 
-use super::content::{MessageContent, is_bare};
+use super::content::{AlbumGrid, MessageContent, is_bare};
 use crate::icons::{I, Icon};
 use crate::ui::avatar::Avatar;
 use crate::ui::format::clock;
@@ -24,6 +25,9 @@ pub enum Status {
 pub fn Bubble(
     day: Option<String>,
     msg: Message,
+    /// Các ảnh của album (kể cả `msg` ở đầu); rỗng = tin thường.
+    #[props(default)]
+    album: Vec<Message>,
     group: bool,
     first: bool,
     last: bool,
@@ -39,7 +43,19 @@ pub fn Bubble(
     let own = backend.own_id();
     let mine = msg.is_self;
 
-    let bare = !msg.recalled && msg.quote.is_none() && is_bare(&msg.content);
+    let is_album = album.len() > 1;
+    let album_captioned = album.iter().any(|m| !is_bare(&m.content));
+    let bare = if is_album {
+        !album_captioned
+    } else {
+        !msg.recalled && msg.quote.is_none() && is_bare(&msg.content)
+    };
+    // Tin chịu tác động của thu hồi / xoá: cả album hoặc một tin.
+    let targets = if is_album {
+        album.clone()
+    } else {
+        vec![msg.clone()]
+    };
     let row = if mine { "flex-row-reverse" } else { "flex-row" };
     let col = if mine { "items-end" } else { "items-start" };
     let gap = if first { "mt-3" } else { "mt-0.5" };
@@ -75,28 +91,34 @@ pub fn Bubble(
     };
     let recall = {
         let backend = backend.clone();
-        let msg = msg.clone();
+        let targets = targets.clone();
         move |_: MouseEvent| {
             menu.set(false);
             let backend = backend.clone();
-            let msg = msg.clone();
-            spawn(async move {
-                if let Err(e) = backend.recall(msg).await {
-                    ui.toast(format!("Không thu hồi được: {e}"));
+            let targets = targets.clone();
+            ui.spawn_app(async move {
+                for m in targets {
+                    if let Err(e) = backend.recall(m).await {
+                        ui.toast(format!("Không thu hồi được: {e}"));
+                        break;
+                    }
                 }
             });
         }
     };
     let delete = {
         let backend = backend.clone();
-        let msg = msg.clone();
+        let targets = targets.clone();
         move |_: MouseEvent| {
             menu.set(false);
             let backend = backend.clone();
-            let msg = msg.clone();
-            spawn(async move {
-                if let Err(e) = backend.delete_for_me(msg).await {
-                    ui.toast(format!("Không xoá được: {e}"));
+            let targets = targets.clone();
+            ui.spawn_app(async move {
+                for m in targets {
+                    if let Err(e) = backend.delete_for_me(m).await {
+                        ui.toast(format!("Không xoá được: {e}"));
+                        break;
+                    }
                 }
             });
         }
@@ -130,20 +152,26 @@ pub fn Bubble(
         _ => None,
     };
     let msg_for_reply = msg.clone();
-    let can_act = !msg.recalled && msg.status == SendStatus::Sent;
+    let can_act = targets
+        .iter()
+        .all(|m| !m.recalled && m.status == SendStatus::Sent);
     // Chỉ chuyển tiếp được tin chữ (giới hạn của `nhan-core`).
     let can_forward = can_act && copy_text.is_some();
     let can_resend = mine && msg.status == SendStatus::Failed && copy_text.is_some();
     let msg_for_forward = msg.clone();
     let mut forward = ui.forward;
     // Ảnh / tệp / video lưu về máy được.
-    let save = saveable(&msg).map(|(url, name)| {
-        let backend = backend.clone();
-        move |_: MouseEvent| {
-            menu.set(false);
-            save_to_disk(backend.clone(), ui, url.clone(), name.clone());
-        }
-    });
+    // (Album: lưu từng ảnh trong trình xem ảnh.)
+    let save = (!is_album)
+        .then(|| saveable(&msg))
+        .flatten()
+        .map(|(url, name)| {
+            let backend = backend.clone();
+            move |_: MouseEvent| {
+                menu.set(false);
+                save_to_disk(backend.clone(), ui, url.clone(), name.clone());
+            }
+        });
     let sender_id = msg.sender_id.clone();
     let sender_id2 = msg.sender_id.clone();
 
@@ -179,7 +207,9 @@ pub fn Bubble(
                     // Bong bóng
                     // `id` để "Tìm trong hội thoại" cuộn tới và nháy sáng tin này.
                     div { id: "msg-{msg.id}", class: "relative min-w-0",
-                        if bare {
+                        if is_album && bare {
+                            AlbumGrid { msgs: album.clone(), time: last.then(|| time.clone()) }
+                        } else if bare {
                             MessageContent { msg: msg.clone(), bare: true, time: last.then(|| time.clone()) }
                         } else {
                             div { class: "rounded-lg border px-3 py-2 shadow-[0_1px_1px_rgba(0,0,0,0.04)] {frame}",
@@ -198,6 +228,8 @@ pub fn Bubble(
                                         Icon { name: I::Undo, size: 14 }
                                         "Tin nhắn đã được thu hồi"
                                     }
+                                } else if is_album {
+                                    AlbumGrid { msgs: album.clone() }
                                 } else {
                                     MessageContent { msg: msg.clone(), bare: false }
                                 }

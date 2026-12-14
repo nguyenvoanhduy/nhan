@@ -67,7 +67,6 @@ impl From<&Message> for Cursor {
     }
 }
 
-#[allow(dead_code)] // TẠM (Phase 6.6): bỏ khi UI dùng hết
 pub trait Backend {
     /// Kênh sự kiện mới cho một người nghe.
     fn events(&self) -> UnboundedReceiver<AppEvent>;

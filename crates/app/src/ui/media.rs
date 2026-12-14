@@ -32,6 +32,11 @@ fn ext_of_mime(mime: &str) -> &'static str {
         "image/webp" => "webp",
         "image/svg+xml" => "svg",
         "video/mp4" => "mp4",
+        "video/webm" => "webm",
+        "audio/mp4" | "audio/aac" | "audio/x-m4a" => "m4a",
+        "audio/webm" => "webm",
+        "audio/ogg" => "ogg",
+        "audio/wav" => "wav",
         _ => "jpg",
     }
 }
@@ -72,6 +77,7 @@ pub fn saveable(m: &Message) -> Option<(String, String)> {
         Content::Image { url, .. } => (url.clone(), media_file_name(url, &stem, "jpg")),
         Content::Gif { url, .. } => (url.clone(), media_file_name(url, &stem, "gif")),
         Content::Video { url, .. } => (url.clone(), media_file_name(url, &stem, "mp4")),
+        Content::Voice { url, .. } => (url.clone(), media_file_name(url, &stem, "m4a")),
         Content::File { url, name, .. } => (url.clone(), name.clone()),
         _ => return None,
     };
