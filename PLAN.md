@@ -168,13 +168,14 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 - Chưa có: nhóm đã rời lúc app tắt chưa tự xoá khi sync; nút xoá thành viên chưa kiểm quyền trưởng nhóm
 
 ### Phase 6.5 — Hoàn thiện chức năng
-- [ ] Media trên máy: cache ảnh nhận được (xem offline), "Lưu về máy" ảnh/tệp, mở thư mục chứa
-- [ ] Bình chọn (xem, bỏ phiếu, tạo, khoá), danh thiếp, vị trí, nhắc hẹn hiển thị đúng thay vì dòng mô tả
-- [ ] Trang cá nhân: xem hồ sơ, tên gợi nhớ, huỷ kết bạn, chặn/bỏ chặn; sửa hồ sơ + ảnh đại diện của mình
-- [ ] Quản trị nhóm: phó nhóm, chuyển trưởng nhóm, cài đặt quyền, ảnh nhóm, duyệt thành viên, link mời,
+- [x] Media trên máy: cache ảnh nhận được (xem offline), "Lưu về máy" ảnh/tệp, mở thư mục chứa
+- [x] Bình chọn (xem, bỏ phiếu, tạo, khoá), danh thiếp, vị trí, nhắc hẹn hiển thị đúng thay vì dòng mô tả
+- [x] Trang cá nhân: xem hồ sơ, tên gợi nhớ, huỷ kết bạn, chặn/bỏ chặn; sửa hồ sơ + ảnh đại diện của mình
+- [x] Quản trị nhóm: phó nhóm, chuyển trưởng nhóm, cài đặt quyền, ảnh nhóm, duyệt thành viên, link mời,
   giải tán; ẩn thao tác khi không có quyền
-- [ ] Bảng tin nhóm (tin ghim, ghi chú, bình chọn); thẻ phân loại hội thoại + lọc theo thẻ
-- **DoD:** người dùng thử các luồng trên với tài khoản phụ trên app desktop
+- [x] Bảng tin nhóm (tin ghim, ghi chú, bình chọn); thẻ phân loại hội thoại + lọc theo thẻ
+- **DoD:** người dùng thử các luồng trên với tài khoản phụ trên app desktop — ✅ 2026-12-14
+- Chưa có: thêm phương án vào bình chọn đã tạo; thanh ghim trên đầu khung chat
 
 ### Phase 7 — Đóng gói & phát hành
 - [ ] `dx bundle` Windows (NSIS/MSI) · macOS (DMG) · Linux (AppImage/deb) với icon Nhắn
