@@ -160,10 +160,12 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 - Chưa có: album nhiều ảnh, chú thích ảnh, gửi lại media lỗi, GIF gửi dạng tệp, ảnh > 3 MiB (nhiều chunk) chưa thử live
 
 ### Phase 6 — Danh bạ, nhóm, tìm kiếm, cài đặt
-- [ ] Trang Danh bạ (bạn bè A-Z, lời mời, nhóm); tìm người theo SĐT; kết bạn
-- [ ] Tạo nhóm, thêm/xoá thành viên, đổi tên, rời nhóm
-- [ ] Tìm kiếm tin nhắn offline (FTS5, không dấu); cài đặt: theme, thông báo, dung lượng cache, đăng xuất
-- **DoD:** e2e các luồng trên với tài khoản phụ
+- [x] Trang Danh bạ (bạn bè A-Z, lời mời, nhóm); tìm người theo SĐT; kết bạn
+- [x] Tạo nhóm, thêm/xoá thành viên, đổi tên, rời nhóm
+- [x] Tìm kiếm tin nhắn offline (FTS5, không dấu); cài đặt: theme, thông báo, dung lượng cache, đăng xuất
+  (thêm: tìm trong một hội thoại, chế độ tối, Enter/Ctrl+Enter để gửi)
+- **DoD:** e2e các luồng trên với tài khoản phụ — ✅ 2026-12-14 (người dùng thử trên app desktop)
+- Chưa có: nhóm đã rời lúc app tắt chưa tự xoá khi sync; nút xoá thành viên chưa kiểm quyền trưởng nhóm
 
 ### Phase 7 — Đóng gói & phát hành
 - [ ] `dx bundle` Windows (NSIS/MSI) · macOS (DMG) · Linux (AppImage/deb) với icon Nhắn
