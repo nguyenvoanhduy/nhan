@@ -260,6 +260,23 @@ impl Store {
         )
     }
 
+    /// Xoá hẳn một hội thoại khỏi máy: tin nhắn (kể cả chỉ mục tìm kiếm), dòng `threads` và —
+    /// nếu là nhóm — dòng `chat_groups`. Dùng khi rời nhóm / bị mời ra khỏi nhóm: hội thoại biến
+    /// khỏi danh sách như trên Zalo. Trả `true` nếu có gì bị xoá. Idempotent.
+    pub fn delete_thread(&self, thread_id: &str) -> Result<bool> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "DELETE FROM messages_fts WHERE rowid IN
+                 (SELECT seq FROM messages WHERE thread_id = ?1)",
+            [thread_id],
+        )?;
+        let msgs = tx.execute("DELETE FROM messages WHERE thread_id = ?1", [thread_id])?;
+        let threads = tx.execute("DELETE FROM threads WHERE id = ?1", [thread_id])?;
+        let groups = tx.execute("DELETE FROM chat_groups WHERE id = ?1", [thread_id])?;
+        tx.commit()?;
+        Ok(msgs + threads + groups > 0)
+    }
+
     /// Tổng số tin chưa đọc của các hội thoại không tắt thông báo (cho badge).
     pub fn total_unread(&self) -> Result<u32> {
         let n: i64 = self.conn.query_row(

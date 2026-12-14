@@ -249,10 +249,159 @@ pub struct LastOnlineSettings {
     pub show_online_status: Option<bool>,
 }
 
+// ------------------------------------------------------------ lời mời kết bạn
+
+/// `recommType` của một mục gợi ý là **lời mời kết bạn đã nhận**
+/// (`FriendRecommendationsType.ReceivedFriendRequest` của zca-js).
+pub const RECOMM_TYPE_RECEIVED_REQUEST: i64 = 2;
+
+/// Response `getFriendRecommendations` (`recommendsv2/list`): gợi ý kết bạn **và** lời mời đã
+/// nhận, phân biệt bằng `dataInfo.recommType`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct FriendRecommendations {
+    #[serde(deserialize_with = "de_opt_num")]
+    pub expired_duration: Option<i64>,
+    #[serde(deserialize_with = "de_null_default")]
+    pub recomm_items: Vec<RecommItem>,
+}
+
+impl FriendRecommendations {
+    /// Chỉ các lời mời kết bạn đã nhận (bỏ gợi ý "có thể bạn biết").
+    pub fn received_requests(&self) -> impl Iterator<Item = &RecommDataInfo> {
+        self.recomm_items.iter().map(|i| &i.data_info).filter(|d| {
+            d.recomm_type == Some(RECOMM_TYPE_RECEIVED_REQUEST) && !d.user_id.is_empty()
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecommItem {
+    #[serde(deserialize_with = "de_opt_num")]
+    pub recomm_item_type: Option<i64>,
+    pub data_info: RecommDataInfo,
+}
+
+/// Người trong một mục gợi ý / lời mời.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecommDataInfo {
+    #[serde(deserialize_with = "de_id")]
+    pub user_id: String,
+    pub zalo_name: Option<String>,
+    pub display_name: Option<String>,
+    pub avatar: Option<String>,
+    pub phone_number: Option<String>,
+    pub status: Option<String>,
+    #[serde(deserialize_with = "de_opt_num")]
+    pub gender: Option<i64>,
+    #[serde(rename = "type", deserialize_with = "de_opt_num")]
+    pub kind: Option<i64>,
+    /// [`RECOMM_TYPE_RECEIVED_REQUEST`] = lời mời đã nhận; `1` = gợi ý kết bạn.
+    #[serde(deserialize_with = "de_opt_num")]
+    pub recomm_type: Option<i64>,
+    #[serde(deserialize_with = "de_opt_num")]
+    pub recomm_src: Option<i64>,
+    /// Thời điểm (Zalo không ghi đơn vị; thường là ms).
+    #[serde(deserialize_with = "de_opt_num")]
+    pub recomm_time: Option<i64>,
+    pub recomm_info: Option<RecommInfo>,
+    #[serde(deserialize_with = "de_opt_bool")]
+    pub is_seen_friend_req: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct RecommInfo {
+    #[serde(deserialize_with = "de_opt_num")]
+    pub suggest_way: Option<i64>,
+    #[serde(deserialize_with = "de_opt_num")]
+    pub source: Option<i64>,
+    /// Lời nhắn kèm lời mời.
+    pub message: Option<String>,
+    pub custom_text: Option<String>,
+}
+
+/// Một lời mời kết bạn **mình đã gửi** (`getSentFriendRequest`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SentFriendRequest {
+    #[serde(deserialize_with = "de_id")]
+    pub user_id: String,
+    pub zalo_name: Option<String>,
+    pub display_name: Option<String>,
+    pub avatar: Option<String>,
+    #[serde(deserialize_with = "super::de_opt_id")]
+    pub global_id: Option<String>,
+    pub f_req_info: Option<SentFriendRequestInfo>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SentFriendRequestInfo {
+    pub message: Option<String>,
+    #[serde(deserialize_with = "de_opt_num")]
+    pub src: Option<i64>,
+    #[serde(deserialize_with = "de_opt_num")]
+    pub time: Option<i64>,
+}
+
+/// Response `getSentFriendRequest`: `uid → lời mời`.
+pub type SentFriendRequests = HashMap<String, SentFriendRequest>;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn parse_friend_recommendations() {
+        let v = json!({
+            "expiredDuration": 3600,
+            "collapseMsgListConfig": {"collapseId": 1, "collapseXItem": 2, "collapseYItem": 3},
+            "recommItems": [
+                {"recommItemType": 1, "dataInfo": {
+                    "userId": "1000000000000000005", "zaloName": "E", "displayName": "Bạn E",
+                    "avatar": "", "recommType": 2, "recommTime": 1700000000000u64,
+                    "recommInfo": {"suggestWay": 0, "source": 1, "message": "Chào bạn", "customText": null},
+                    "isSeenFriendReq": false
+                }},
+                {"recommItemType": 1, "dataInfo": {
+                    "userId": 1000000000000000006u64, "displayName": "Gợi ý", "recommType": "1"
+                }}
+            ]
+        });
+        let r: FriendRecommendations = serde_json::from_value(v).unwrap();
+        assert_eq!(r.recomm_items.len(), 2);
+        let req: Vec<_> = r.received_requests().collect();
+        assert_eq!(req.len(), 1);
+        assert_eq!(req[0].user_id, "1000000000000000005");
+        assert_eq!(req[0].recomm_time, Some(1_700_000_000_000));
+        assert_eq!(
+            req[0].recomm_info.as_ref().unwrap().message.as_deref(),
+            Some("Chào bạn")
+        );
+        assert_eq!(r.recomm_items[1].data_info.user_id, "1000000000000000006");
+        let empty: FriendRecommendations =
+            serde_json::from_value(json!({"recommItems": null})).unwrap();
+        assert_eq!(empty.received_requests().count(), 0);
+    }
+
+    #[test]
+    fn parse_sent_friend_requests() {
+        let v = json!({
+            "1000000000000000007": {
+                "userId": "1000000000000000007", "zaloName": "G", "displayName": "Bạn G",
+                "avatar": "", "globalId": "G7", "bizPkg": {"pkgId": 0},
+                "fReqInfo": {"message": "Xin chào", "src": 30, "time": 1700000000}
+            }
+        });
+        let r: SentFriendRequests = serde_json::from_value(v).unwrap();
+        let g = &r["1000000000000000007"];
+        assert_eq!(g.user_id, "1000000000000000007");
+        assert_eq!(g.f_req_info.as_ref().unwrap().src, Some(30));
+    }
 
     #[test]
     fn parse_all_friends() {

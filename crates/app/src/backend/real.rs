@@ -26,7 +26,8 @@ use nhan_core::session::SessionStore;
 use nhan_core::store::{MessageCursor, Store};
 use nhan_core::{Core, QrEvent};
 use shared::model::{
-    Conversation, Group, Mention, Message, OutgoingFile, StickerInfo, ThreadKind, User,
+    Conversation, FoundUser, FriendRequest, Group, Mention, Message, OutgoingFile, Settings,
+    StickerInfo, ThreadKind, User,
 };
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::broadcast::error::RecvError;
@@ -102,9 +103,11 @@ impl RealBackend {
             let paths = AppPaths::at(dir);
             paths.ensure().map_err(|e| open_error(&e))?;
             let store = Store::open(&paths.db_path).map_err(|e| open_error(&e))?;
-            Ok(Core::with_parts(
+            let sessions = SessionStore::new(&paths, service);
+            Ok(Core::with_parts_at(
+                paths,
                 store,
-                SessionStore::new(&paths, service),
+                sessions,
                 RateLimiter::default(),
             ))
         })
@@ -515,6 +518,121 @@ impl Backend for RealBackend {
                 .map_err(|e| friendly(&e))
         })
     }
+
+    // ---------------------------------------------------------------- Phase 6: danh bạ, nhóm, cài đặt
+
+    fn find_user(&self, phone: &str) -> BoxFut<'_, BResult<Option<FoundUser>>> {
+        let phone = phone.to_owned();
+        self.run(move |core| async move { core.find_user(&phone).await.map_err(|e| friendly(&e)) })
+    }
+
+    fn send_friend_request(&self, user_id: &str, message: &str) -> BoxFut<'_, BResult<()>> {
+        let (user_id, message) = (user_id.to_owned(), message.to_owned());
+        self.run(move |core| async move {
+            core.send_friend_request(&user_id, &message)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn accept_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let user_id = user_id.to_owned();
+        self.run(move |core| async move {
+            core.accept_friend_request(&user_id)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn friend_requests(&self) -> Vec<FriendRequest> {
+        self.core()
+            .ok()
+            .and_then(|c| c.friend_requests().ok())
+            .unwrap_or_default()
+    }
+
+    fn group(&self, group_id: &str) -> Option<Group> {
+        self.core().ok()?.group(group_id).ok().flatten()
+    }
+
+    fn create_group(
+        &self,
+        name: Option<String>,
+        member_ids: Vec<String>,
+    ) -> BoxFut<'_, BResult<String>> {
+        self.run(move |core| async move {
+            core.create_group(name.as_deref(), &member_ids)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn add_group_members(&self, group_id: &str, user_ids: Vec<String>) -> BoxFut<'_, BResult<()>> {
+        let group_id = group_id.to_owned();
+        self.run(move |core| async move {
+            core.add_group_members(&group_id, &user_ids)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn remove_group_member(&self, group_id: &str, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let (group_id, user_id) = (group_id.to_owned(), user_id.to_owned());
+        self.run(move |core| async move {
+            core.remove_group_member(&group_id, &user_id)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn rename_group(&self, group_id: &str, name: &str) -> BoxFut<'_, BResult<()>> {
+        let (group_id, name) = (group_id.to_owned(), name.to_owned());
+        self.run(move |core| async move {
+            core.rename_group(&group_id, &name)
+                .await
+                .map_err(|e| friendly(&e))
+        })
+    }
+
+    fn leave_group(&self, group_id: &str) -> BoxFut<'_, BResult<()>> {
+        let group_id = group_id.to_owned();
+        self.run(
+            move |core| async move { core.leave_group(&group_id).await.map_err(|e| friendly(&e)) },
+        )
+    }
+
+    fn search_in(&self, thread_id: &str, query: &str, limit: usize) -> BResult<Vec<Message>> {
+        self.core()?
+            .search_in(thread_id, query, limit)
+            .map_err(|e| friendly(&e))
+    }
+
+    fn settings(&self) -> Settings {
+        self.core()
+            .ok()
+            .and_then(|c| c.settings().ok())
+            .unwrap_or_default()
+    }
+
+    fn save_settings(&self, settings: Settings) -> BResult<()> {
+        self.core()?
+            .save_settings(&settings)
+            .map_err(|e| friendly(&e))
+    }
+
+    fn cache_size(&self) -> u64 {
+        self.core()
+            .ok()
+            .and_then(|c| c.cache_size().ok())
+            .unwrap_or(0)
+    }
+
+    fn clear_cache(&self) -> BoxFut<'_, BResult<()>> {
+        // Xoá tệp có thể lâu → chạy trên runtime nền, không chặn luồng UI.
+        self.run(
+            move |core| async move { core.clear_cache().map(|_| ()).map_err(|e| friendly(&e)) },
+        )
+    }
 }
 
 #[cfg(test)]
@@ -545,6 +663,15 @@ mod tests {
         assert!(b.conversations().unwrap().is_empty());
         assert!(b.messages("x", None, 10).unwrap().is_empty());
         assert!(b.user("x").is_none());
+        assert!(b.friend_requests().is_empty());
+        assert!(b.group("x").is_none());
+        assert!(b.search_in("x", "a", 10).unwrap().is_empty());
+        let mut st = b.settings();
+        assert_eq!(st, Settings::default());
+        st.sound = true;
+        b.save_settings(st.clone()).unwrap();
+        assert_eq!(b.settings(), st);
+        assert!(b.cache_size() > 0);
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
             .unwrap();
@@ -552,6 +679,9 @@ mod tests {
         let err = rt
             .block_on(b.send_typing("x", ThreadKind::User))
             .unwrap_err();
+        assert!(err.contains("Chưa đăng nhập"));
+        rt.block_on(b.clear_cache()).unwrap();
+        let err = rt.block_on(b.leave_group("g")).unwrap_err();
         assert!(err.contains("Chưa đăng nhập"));
         drop(b);
         let _ = std::fs::remove_dir_all(&dir);

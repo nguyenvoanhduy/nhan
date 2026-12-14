@@ -5,7 +5,7 @@
 //!
 //! Bố cục:
 //! - `schema`: migrations nhúng trong code, áp dụng theo `PRAGMA user_version`.
-//! - `contacts`: người dùng (`users`) và nhóm (`chat_groups`).
+//! - `contacts`: người dùng (`users`), nhóm (`chat_groups`), lời mời kết bạn (`friend_requests`).
 //! - `threads`: siêu dữ liệu hội thoại (`threads`) và `list_conversations`.
 //! - `messages`: tin nhắn (chèn idempotent, tin chờ gửi → xác nhận, thu hồi, xoá, reaction, phân trang).
 //! - `search`: FTS5 trên chữ đã bỏ dấu tiếng Việt (`fold_vietnamese`).
@@ -19,14 +19,14 @@ mod schema;
 mod search;
 mod threads;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use shared::Timestamp;
-use shared::model::ThreadKind;
+use shared::model::{Settings, ThreadKind};
 
 use crate::{Error, Result};
 
@@ -34,6 +34,9 @@ pub use messages::{InsertOutcome, MessageCursor};
 pub use schema::SCHEMA_VERSION;
 pub use search::fold_vietnamese;
 pub use threads::ThreadMeta;
+
+/// Khoá `kv` lưu [`Settings`] (JSON). Không bị xoá bởi [`Store::wipe`].
+pub const SETTINGS_KEY: &str = "settings";
 
 /// Thời gian chờ khi CSDL đang bị khoá bởi kết nối khác.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -114,20 +117,60 @@ impl Store {
         Ok(n > 0)
     }
 
-    /// Xoá sạch dữ liệu (khi đăng xuất có chọn xoá dữ liệu); giữ nguyên lược đồ.
+    /// Xoá sạch dữ liệu (khi đăng xuất có chọn xoá dữ liệu); giữ nguyên lược đồ và cài đặt
+    /// ứng dụng ([`SETTINGS_KEY`] — không phải dữ liệu tài khoản).
     pub fn wipe(&self) -> Result<()> {
-        self.conn.execute_batch(
+        self.conn.execute_batch(&format!(
             "BEGIN;
              DELETE FROM messages_fts;
              DELETE FROM messages;
              DELETE FROM threads;
              DELETE FROM chat_groups;
              DELETE FROM users;
-             DELETE FROM kv;
+             DELETE FROM friend_requests;
+             DELETE FROM kv WHERE key <> '{SETTINGS_KEY}';
              COMMIT;
-             VACUUM;",
-        )?;
+             VACUUM;"
+        ))?;
         Ok(())
+    }
+
+    /// File CSDL (`None` nếu CSDL trong bộ nhớ).
+    pub fn db_file(&self) -> Option<PathBuf> {
+        self.conn
+            .path()
+            .filter(|p| !p.is_empty())
+            .map(PathBuf::from)
+    }
+
+    /// Dung lượng file CSDL kèm `-wal`/`-shm` (byte); 0 nếu CSDL trong bộ nhớ.
+    pub fn db_size(&self) -> u64 {
+        let Some(db) = self.db_file() else { return 0 };
+        ["", "-wal", "-shm"]
+            .iter()
+            .map(|suffix| {
+                let mut p = db.clone().into_os_string();
+                p.push(suffix);
+                std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0)
+            })
+            .sum()
+    }
+
+    // ---------------------------------------------------------------- cài đặt
+
+    /// Cài đặt ứng dụng (mặc định nếu chưa lưu hoặc JSON hỏng).
+    pub fn settings(&self) -> Result<Settings> {
+        Ok(match self.kv_get(SETTINGS_KEY)? {
+            Some(json) => serde_json::from_str(&json).unwrap_or_else(|e| {
+                tracing::warn!("cài đặt lưu bị hỏng, dùng mặc định: {e}");
+                Settings::default()
+            }),
+            None => Settings::default(),
+        })
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<()> {
+        self.kv_set(SETTINGS_KEY, &to_json(settings)?)
     }
 }
 

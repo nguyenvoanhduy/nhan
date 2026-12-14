@@ -1,5 +1,6 @@
 //! Danh bạ: getAllFriends, getUserInfo, findUser, sendFriendRequest, acceptFriendRequest,
-//! getFriendOnlines, lastOnline (`docs/protocol-notes.md` mục 6.2).
+//! getFriendRecommendations (lời mời đã nhận), getSentFriendRequest, getFriendOnlines,
+//! lastOnline (`docs/protocol-notes.md` mục 6.2).
 //!
 //! File này cũng chứa vài hàm request dùng chung cho `group`/`misc`: tham số được dựng bằng
 //! struct `Serialize` để JSON giữ **đúng thứ tự khoá** như `JSON.stringify` của zca-js
@@ -13,7 +14,8 @@ use url::Url;
 use super::Zalo;
 use crate::http::{self, api_headers};
 use crate::types::friend::{
-    AvatarSize, FriendOnlines, LastOnline, User, UserBasic, UserInfoResponse,
+    AvatarSize, FriendOnlines, FriendRecommendations, LastOnline, SentFriendRequests, User,
+    UserBasic, UserInfoResponse,
 };
 use crate::{Error, Result, crypto};
 
@@ -286,6 +288,33 @@ impl Zalo {
         };
         post_enc(self, &base, &params).await?;
         Ok(())
+    }
+
+    /// `getFriendRecommendations` (GET `friend[0]/api/friend/recommendsv2/list`, `{imei}`):
+    /// gợi ý kết bạn và lời mời đã nhận — lọc bằng
+    /// [`FriendRecommendations::received_requests`]. Chỉ đọc.
+    pub async fn get_friend_recommendations(&self) -> Result<FriendRecommendations> {
+        let base = endpoint(self, "friend", "/api/friend/recommendsv2/list")?;
+        let params = ImeiParams {
+            imei: &self.session.imei,
+        };
+        let data = get_enc(self, &base, &params).await?;
+        decode("getFriendRecommendations", data)
+    }
+
+    /// `getSentFriendRequest` (GET `friend[0]/api/friend/requested/list`, `{imei}`): lời mời
+    /// mình đã gửi, `uid → lời mời`. Zalo trả lỗi `112` khi không có lời mời nào → map rỗng.
+    pub async fn get_sent_friend_requests(&self) -> Result<SentFriendRequests> {
+        let base = endpoint(self, "friend", "/api/friend/requested/list")?;
+        let params = ImeiParams {
+            imei: &self.session.imei,
+        };
+        match get_enc(self, &base, &params).await {
+            Ok(Value::Null) => Ok(SentFriendRequests::new()),
+            Ok(data) => decode("getSentFriendRequest", data),
+            Err(Error::Api { code: 112, .. }) => Ok(SentFriendRequests::new()),
+            Err(e) => Err(e),
+        }
     }
 
     /// `getFriendOnlines`: danh sách bạn đang online (status đã bóc khỏi chuỗi JSON lồng).

@@ -5,7 +5,7 @@
 //!
 //! - Tin nhắn: [`message_from_raw`], [`content_from_raw`], [`preview_text`], [`quote_preview`].
 //! - Danh bạ / nhóm: [`user_from_profile`], [`user_from_zalo_user`], [`user_from_basic`],
-//!   [`group_from_info`].
+//!   [`user_from_recomm`], [`group_from_info`].
 //! - Reaction: [`reaction_emoji`], [`emoji_to_icon`], bảng [`REACTIONS`].
 //! - Sự kiện realtime: [`changes_from_event`] → danh sách [`Change`] để lớp Sync áp vào Store
 //!   và EventBus.
@@ -24,7 +24,7 @@ use shared::model::{
 use zproto::ThreadType;
 use zproto::api::MessageRef;
 use zproto::types::event::{Event, FriendEventKind, GroupEventKind, Reaction as RawReaction};
-use zproto::types::friend::{User as ZaloUser, UserBasic};
+use zproto::types::friend::{RecommDataInfo, User as ZaloUser, UserBasic};
 use zproto::types::group::GroupInfo;
 use zproto::types::misc::StickerDetail;
 use zproto::types::{Mention as RawMention, Profile, Quote, RawMessage, parse_json_string};
@@ -569,6 +569,25 @@ pub fn user_from_basic(u: &UserBasic) -> User {
     }
 }
 
+/// Người trong gợi ý / lời mời kết bạn (`getFriendRecommendations`) → [`User`]
+/// (không phải bạn; không lưu số điện thoại).
+pub fn user_from_recomm(d: &RecommDataInfo) -> User {
+    User {
+        id: d.user_id.clone(),
+        display_name: pick_name(&[d.display_name.as_ref(), d.zalo_name.as_ref()], &d.user_id),
+        avatar_url: opt_non_empty(d.avatar.as_ref()),
+        phone: None,
+        is_friend: false,
+    }
+}
+
+/// Thời điểm của Zalo (ms, hoặc giây nếu số nhỏ) → [`Timestamp`]; `None` nếu thiếu / lạ.
+pub fn zalo_time(t: Option<i64>) -> Option<Timestamp> {
+    let t = t.filter(|t| *t > 0)?;
+    let ms = if t < 100_000_000_000 { t * 1000 } else { t };
+    Timestamp::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000).ok()
+}
+
 /// Thông tin nhóm (`getGroupInfo`) → [`Group`].
 ///
 /// `member_ids`: `memberIds`, nếu rỗng thì lấy từ `memVerList` (`"<uid>_<ver>"`), rồi `currentMems`.
@@ -749,11 +768,20 @@ pub enum Change {
         act: String,
         is_self: bool,
     },
-    /// Quan hệ bạn bè thay đổi (kết bạn, huỷ, chặn, lời mời...).
+    /// Mình đã rời nhóm / bị mời ra khỏi nhóm (`leave`, `remove_member`, `block_member` có
+    /// mình trong `updateMembers`) — Sync xoá hội thoại nhóm khỏi máy.
+    GroupLeft { group_id: ThreadId },
+    /// Quan hệ bạn bè thay đổi (kết bạn, huỷ, chặn, rút / từ chối lời mời...).
     FriendUpdated {
         user_id: UserId,
         kind: FriendEventKind,
         is_self: bool,
+    },
+    /// Người khác gửi lời mời kết bạn cho mình (`req_v2`, `fromUid != mình`).
+    FriendRequestReceived {
+        user_id: UserId,
+        /// Lời nhắn kèm lời mời (`data.message`, có thể rỗng).
+        message: String,
     },
 }
 
@@ -819,12 +847,38 @@ pub fn changes_from_event(event: &Event, own_uid: &str) -> Vec<Change> {
             seen: d.seen,
             by_self: d.is_self,
         }],
-        Event::Group(g) if !g.thread_id.is_empty() => vec![Change::GroupUpdated {
-            group_id: g.thread_id.clone(),
-            kind: g.kind,
-            act: g.act.clone(),
-            is_self: g.is_self,
-        }],
+        Event::Group(g) if !g.thread_id.is_empty() => {
+            let removes_me = matches!(
+                g.kind,
+                GroupEventKind::Leave | GroupEventKind::RemoveMember | GroupEventKind::BlockMember
+            ) && g.update_members().iter().any(|m| m.id == own_uid);
+            if removes_me {
+                vec![Change::GroupLeft {
+                    group_id: g.thread_id.clone(),
+                }]
+            } else {
+                vec![Change::GroupUpdated {
+                    group_id: g.thread_id.clone(),
+                    kind: g.kind,
+                    act: g.act.clone(),
+                    is_self: g.is_self,
+                }]
+            }
+        }
+        Event::Friend(f)
+            if f.kind == FriendEventKind::Request && !f.is_self && !f.thread_id.is_empty() =>
+        {
+            vec![Change::FriendRequestReceived {
+                user_id: f.thread_id.clone(),
+                message: f
+                    .data
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+            }]
+        }
         Event::Friend(f) if !f.thread_id.is_empty() => vec![Change::FriendUpdated {
             user_id: f.thread_id.clone(),
             kind: f.kind,

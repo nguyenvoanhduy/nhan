@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 
 use serde_json::{Value, json};
 use shared::model::{
-    Content, Conversation, Group, Mention, Message, OutgoingFile, Reaction, SendStatus,
-    StickerInfo, ThreadId, ThreadKind, User,
+    Content, Conversation, FoundUser, FriendRequest, Group, Mention, Message, OutgoingFile,
+    Reaction, SendStatus, Settings, StickerInfo, ThreadId, ThreadKind, User, UserId,
 };
 use time::OffsetDateTime;
 use tokio::sync::{broadcast, mpsc};
@@ -20,6 +20,8 @@ use zproto::api::{
     MessageContent, MessageRef, Uploaded, image_info,
 };
 use zproto::types::RawMessage;
+use zproto::types::event::FriendEventKind;
+use zproto::types::group::CreateGroupOptions;
 use zproto::types::misc::{MuteAction, MuteDuration};
 use zproto::{Event, ListenOptions, Listener, QrEvent, ThreadType, Zalo};
 
@@ -55,6 +57,18 @@ pub const DEFAULT_STICKER_KEYWORDS: &[&str] = &["haha", "yêu", "chào"];
 /// Số kết quả tìm sticker giữ trong bộ nhớ (theo từ khoá).
 const STICKER_CACHE_CAP: usize = 32;
 
+/// Mã lỗi `findUser`: không có tài khoản / người đó ẩn khỏi tìm kiếm theo SĐT.
+const FIND_USER_NOT_FOUND: i64 = 216;
+/// Mã lỗi `sendFriendRequest`: đã là bạn.
+const FR_ALREADY_FRIEND: i64 = 225;
+/// Mã lỗi `sendFriendRequest`: người kia đã mời mình → Zalo coi lời mời là đồng ý.
+const FR_TREATED_AS_ACCEPT: i64 = 222;
+
+/// Khoá giới hạn tốc độ chung cho lời mời kết bạn (không phải công cụ kết bạn hàng loạt).
+const FRIEND_REQUEST_LIMIT_KEY: &str = "friend-request";
+/// Khoá giới hạn tốc độ chung cho thao tác quản lý nhóm.
+const GROUP_ACTION_LIMIT_KEY: &str = "group-action";
+
 /// Lõi ứng dụng; nhân bản rẻ (Arc).
 #[derive(Clone)]
 pub struct Core {
@@ -78,6 +92,9 @@ struct Inner {
     last_client_ms: Mutex<i64>,
     /// Kết quả tìm sticker theo từ khoá (chữ thường).
     sticker_cache: Mutex<HashMap<String, Vec<StickerInfo>>>,
+    /// Thư mục dữ liệu (cho dung lượng / xoá cache media). `None` khi ghép bằng
+    /// [`Core::with_parts`] (test) — khi đó chỉ tính được dung lượng file CSDL.
+    paths: Option<AppPaths>,
 }
 
 fn now() -> OffsetDateTime {
@@ -103,11 +120,36 @@ impl Core {
         paths.ensure()?;
         let store = Store::open(&paths.db_path)?;
         let sessions = SessionStore::new(&paths, KEYRING_SERVICE);
-        Ok(Self::with_parts(store, sessions, RateLimiter::default()))
+        Ok(Self::with_parts_at(
+            paths,
+            store,
+            sessions,
+            RateLimiter::default(),
+        ))
     }
 
     /// Ghép từ các phần có sẵn (dùng cho test: Store trong RAM, keyring service riêng).
+    /// Không biết thư mục dữ liệu → `cache_size` chỉ tính CSDL, `clear_cache` không làm gì.
     pub fn with_parts(store: Store, sessions: SessionStore, limiter: RateLimiter) -> Self {
+        Self::build(store, sessions, limiter, None)
+    }
+
+    /// Như [`Self::with_parts`] nhưng biết thư mục dữ liệu `paths` (cache media).
+    pub fn with_parts_at(
+        paths: AppPaths,
+        store: Store,
+        sessions: SessionStore,
+        limiter: RateLimiter,
+    ) -> Self {
+        Self::build(store, sessions, limiter, Some(paths))
+    }
+
+    fn build(
+        store: Store,
+        sessions: SessionStore,
+        limiter: RateLimiter,
+        paths: Option<AppPaths>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 store: Mutex::new(store),
@@ -122,6 +164,7 @@ impl Core {
                 online: AtomicBool::new(false),
                 last_client_ms: Mutex::new(0),
                 sticker_cache: Mutex::new(HashMap::new()),
+                paths,
             }),
         }
     }
@@ -284,15 +327,23 @@ impl Core {
         self.emit(AppEvent::SyncStarted);
 
         let me = zalo.fetch_account_info().await?;
-        let mut users = vec![mapping::user_from_profile(&me, false)];
-        users.extend(
-            zalo.get_all_friends()
-                .await?
-                .iter()
-                .map(|u| mapping::user_from_zalo_user(u, true)),
-        );
-        self.with_store(|s| s.upsert_users(&users))?;
+        let me = mapping::user_from_profile(&me, false);
+        let friends: Vec<User> = zalo
+            .get_all_friends()
+            .await?
+            .iter()
+            .map(|u| mapping::user_from_zalo_user(u, true))
+            .collect();
+        self.with_store(|s| {
+            // Thay cả danh sách: ai đã huỷ kết bạn lúc app tắt sẽ mất cờ bạn bè.
+            s.replace_friends(&friends)?;
+            s.upsert_users(std::slice::from_ref(&me))
+        })?;
         self.emit(AppEvent::ContactsChanged);
+
+        if let Err(e) = self.refresh_friend_requests().await {
+            tracing::warn!("không lấy được lời mời kết bạn: {e}");
+        }
 
         let group_ids = zalo.get_all_groups().await?.group_ids();
         for chunk in group_ids.chunks(GROUP_INFO_CHUNK) {
@@ -436,32 +487,140 @@ impl Core {
             Change::Delivered { .. } => {}
             Change::GroupUpdated { group_id, .. } => {
                 if let Ok(zalo) = self.zalo()
-                    && let Ok(info) = zalo.get_group_info(&[group_id.as_str()]).await
+                    && let Err(e) = self.refresh_group(&zalo, &group_id).await
                 {
-                    let groups: Vec<Group> = info
-                        .grid_info_map
-                        .values()
-                        .map(mapping::group_from_info)
-                        .collect();
-                    self.with_store(|s| s.upsert_groups(&groups))?;
+                    tracing::warn!("tải lại thông tin nhóm lỗi: {e}");
                 }
                 self.emit(AppEvent::ContactsChanged);
                 self.emit(AppEvent::ConversationsChanged);
             }
-            Change::FriendUpdated { .. } => {
-                if let Ok(zalo) = self.zalo()
-                    && let Ok(friends) = zalo.get_all_friends().await
-                {
-                    let users: Vec<User> = friends
-                        .iter()
-                        .map(|u| mapping::user_from_zalo_user(u, true))
-                        .collect();
-                    self.with_store(|s| s.upsert_users(&users))?;
-                }
+            Change::GroupLeft { group_id } => self.forget_group(&group_id)?,
+            Change::FriendRequestReceived { user_id, message } => {
+                self.ensure_profile(&user_id).await;
+                self.with_store(|s| s.upsert_friend_request(&user_id, &message, now()))?;
                 self.emit(AppEvent::ContactsChanged);
             }
+            Change::FriendUpdated { user_id, kind, .. } => match kind {
+                FriendEventKind::Add => self.became_friends(&user_id).await?,
+                FriendEventKind::Remove => {
+                    self.with_store(|s| {
+                        s.remove_friend_request(&user_id)?;
+                        s.set_friend(&user_id, false)
+                    })?;
+                    self.emit(AppEvent::ContactsChanged);
+                }
+                // Người kia rút lời mời / một bên từ chối → bỏ lời mời đang chờ (nếu có).
+                FriendEventKind::UndoRequest | FriendEventKind::RejectRequest => {
+                    if self.with_store(|s| s.remove_friend_request(&user_id))? {
+                        self.emit(AppEvent::ContactsChanged);
+                    }
+                }
+                // Lời mời do chính mình gửi (thiết bị khác), đã xem lời mời, ghim: không đổi danh bạ.
+                FriendEventKind::Request
+                | FriendEventKind::SeenFriendRequest
+                | FriendEventKind::PinCreate
+                | FriendEventKind::PinUnpin => {}
+                FriendEventKind::Block
+                | FriendEventKind::Unblock
+                | FriendEventKind::BlockCall
+                | FriendEventKind::UnblockCall
+                | FriendEventKind::Unknown => {
+                    self.refresh_friends().await;
+                    self.emit(AppEvent::ContactsChanged);
+                }
+            },
         }
         Ok(())
+    }
+
+    /// Tải lại danh sách bạn bè (bỏ qua lỗi / khi chưa đăng nhập).
+    async fn refresh_friends(&self) {
+        let Ok(zalo) = self.zalo() else { return };
+        match zalo.get_all_friends().await {
+            Ok(friends) => {
+                let users: Vec<User> = friends
+                    .iter()
+                    .map(|u| mapping::user_from_zalo_user(u, true))
+                    .collect();
+                if let Err(e) = self.with_store(|s| s.replace_friends(&users)) {
+                    tracing::warn!("lưu danh sách bạn bè lỗi: {e}");
+                }
+            }
+            Err(e) => tracing::warn!("tải lại bạn bè lỗi: {e}"),
+        }
+    }
+
+    /// Có hồ sơ của `user_id` trong Store chưa; chưa thì tải bằng `getUserInfo` (nếu đã đăng
+    /// nhập; lỗi chỉ ghi log — giao diện hiện id thay cho tên).
+    async fn ensure_profile(&self, user_id: &str) {
+        if self
+            .with_store(|s| s.user(user_id))
+            .ok()
+            .flatten()
+            .is_some()
+        {
+            return;
+        }
+        let Ok(zalo) = self.zalo() else { return };
+        match zalo.get_user_info(&[user_id]).await {
+            Ok(info) => {
+                if let Some(u) = info.profile(user_id) {
+                    let user = mapping::user_from_zalo_user(u, mapping::is_friend_flag(u));
+                    if let Err(e) = self.with_store(|s| s.upsert_users_keep_relation(&[user])) {
+                        tracing::warn!("lưu hồ sơ lỗi: {e}");
+                    }
+                }
+            }
+            Err(e) => tracing::warn!("tải hồ sơ lỗi: {e}"),
+        }
+    }
+
+    /// Đã thành bạn với `user_id` (đồng ý lời mời / người kia đồng ý): bỏ lời mời, đặt cờ bạn,
+    /// tải lại danh sách bạn bè nếu được.
+    async fn became_friends(&self, user_id: &str) -> Result<()> {
+        self.ensure_profile(user_id).await;
+        self.with_store(|s| {
+            s.remove_friend_request(user_id)?;
+            s.set_friend(user_id, true)
+        })?;
+        self.refresh_friends().await;
+        self.emit(AppEvent::ContactsChanged);
+        self.emit(AppEvent::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Bỏ nhóm khỏi máy (đã rời / bị mời ra): xoá hội thoại, tin nhắn và thông tin nhóm.
+    fn forget_group(&self, group_id: &str) -> Result<()> {
+        self.with_store(|s| s.delete_thread(group_id))?;
+        if lock(&self.inner.open_thread).as_deref() == Some(group_id) {
+            *lock(&self.inner.open_thread) = None;
+        }
+        self.emit(AppEvent::ContactsChanged);
+        self.emit(AppEvent::ConversationsChanged);
+        Ok(())
+    }
+
+    /// `getGroupInfo` một nhóm → Store. Trả nhóm nếu Zalo có trả về.
+    async fn refresh_group(&self, zalo: &Zalo, group_id: &str) -> Result<Option<Group>> {
+        let info = zalo.get_group_info(&[group_id]).await?;
+        let groups: Vec<Group> = info
+            .grid_info_map
+            .values()
+            .map(mapping::group_from_info)
+            .collect();
+        let uid = self.own_id();
+        self.with_store(|s| {
+            s.upsert_groups(&groups)?;
+            // Mới được thêm vào nhóm → hiện hội thoại (như `sync_all`). Chỉ khi chắc mình còn
+            // trong nhóm, để sự kiện muộn không dựng lại nhóm vừa rời.
+            for g in &groups {
+                if uid.as_ref().is_some_and(|u| g.member_ids.contains(u)) {
+                    ensure_thread(s, &g.id, ThreadKind::Group)?;
+                }
+            }
+            Ok(())
+        })?;
+        Ok(groups.into_iter().find(|g| g.id == group_id))
     }
 
     fn apply_message(&self, msg: Message, history: bool) -> Result<()> {
@@ -1085,6 +1244,411 @@ impl Core {
         self.emit(AppEvent::ConversationsChanged);
         Ok(())
     }
+
+    // ============================================================ Phase 6: danh bạ
+
+    /// Một người trong cache.
+    pub fn user(&self, id: &str) -> Result<Option<User>> {
+        self.with_store(|s| s.user(id))
+    }
+
+    /// Lời mời kết bạn đã nhận (chưa xử lý), mới nhất trước.
+    pub fn friend_requests(&self) -> Result<Vec<FriendRequest>> {
+        self.with_store(|s| s.friend_requests())
+    }
+
+    /// Tải lại lời mời kết bạn đã nhận từ máy chủ (`getFriendRecommendations`, lọc
+    /// `recommType = 2`) và thay toàn bộ bảng lời mời. Chỉ đọc phía Zalo.
+    pub async fn refresh_friend_requests(&self) -> Result<()> {
+        let zalo = self.zalo()?;
+        let recs = zalo.get_friend_recommendations().await?;
+        let mut users = Vec::new();
+        let mut requests = Vec::new();
+        for d in recs.received_requests() {
+            users.push(mapping::user_from_recomm(d));
+            let message = d
+                .recomm_info
+                .as_ref()
+                .and_then(|i| i.message.as_deref())
+                .unwrap_or_default()
+                .trim()
+                .to_owned();
+            let at = mapping::zalo_time(d.recomm_time).unwrap_or_else(now);
+            requests.push((d.user_id.clone(), message, at));
+        }
+        self.with_store(|s| {
+            s.upsert_users_keep_relation(&users)?;
+            s.replace_friend_requests(&requests)
+        })?;
+        self.emit(AppEvent::ContactsChanged);
+        Ok(())
+    }
+
+    /// Tìm người theo số điện thoại. `Ok(None)` = không có tài khoản / người đó ẩn khỏi tìm
+    /// kiếm (Zalo trả mã 216). `request_sent` lấy từ danh sách lời mời mình đã gửi
+    /// (`getSentFriendRequest`; lỗi → `false`).
+    pub async fn find_user(&self, phone: &str) -> Result<Option<FoundUser>> {
+        let phone = normalize_phone_input(phone)?;
+        let zalo = self.zalo()?;
+        let basic = match zalo.find_user(&phone).await {
+            Ok(u) => u,
+            Err(zproto::Error::Api {
+                code: FIND_USER_NOT_FOUND,
+                ..
+            }) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        if basic.uid.is_empty() {
+            return Ok(None);
+        }
+        let mut user = mapping::user_from_basic(&basic);
+        let known = self.with_store(|s| s.user(&user.id))?;
+        let is_friend = known.as_ref().is_some_and(|u| u.is_friend);
+        user.is_friend = is_friend;
+        if user.phone.is_none() {
+            user.phone = known.and_then(|u| u.phone);
+        }
+        // Lưu hồ sơ để giao diện tra được tên/ảnh sau khi gửi lời mời.
+        self.with_store(|s| s.upsert_users_keep_relation(std::slice::from_ref(&user)))?;
+        let is_self = self.own_id().as_deref() == Some(user.id.as_str());
+        let request_sent = if is_friend || is_self {
+            false
+        } else {
+            match zalo.get_sent_friend_requests().await {
+                Ok(sent) => {
+                    sent.contains_key(&user.id) || sent.values().any(|r| r.user_id == user.id)
+                }
+                Err(e) => {
+                    tracing::warn!("không lấy được lời mời đã gửi: {e}");
+                    false
+                }
+            }
+        };
+        Ok(Some(FoundUser {
+            user,
+            is_friend,
+            request_sent,
+        }))
+    }
+
+    /// Gửi lời mời kết bạn kèm lời nhắn (có giới hạn tốc độ). Zalo báo đã là bạn (225) hoặc
+    /// người kia đã mời mình (222 — lời mời được coi là đồng ý) → coi như thành bạn.
+    pub async fn send_friend_request(&self, user_id: &str, message: &str) -> Result<()> {
+        let zalo = self.zalo()?;
+        if user_id.trim().is_empty() || zalo.own_id() == user_id {
+            return Err(Error::Data("không gửi được lời mời cho người này".into()));
+        }
+        self.inner.limiter.acquire(FRIEND_REQUEST_LIMIT_KEY).await;
+        match zalo.send_friend_request(user_id, message.trim()).await {
+            Ok(()) => {
+                self.ensure_profile(user_id).await;
+                self.emit(AppEvent::ContactsChanged);
+                Ok(())
+            }
+            Err(zproto::Error::Api {
+                code: FR_ALREADY_FRIEND | FR_TREATED_AS_ACCEPT,
+                ..
+            }) => self.became_friends(user_id).await,
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Đồng ý lời mời kết bạn của `user_id`.
+    pub async fn accept_friend_request(&self, user_id: &str) -> Result<()> {
+        let zalo = self.zalo()?;
+        self.inner.limiter.acquire(FRIEND_REQUEST_LIMIT_KEY).await;
+        match zalo.accept_friend_request(user_id).await {
+            Ok(()) => {}
+            // Đã là bạn (đồng ý ở thiết bị khác) → chỉ cần cập nhật máy này.
+            Err(zproto::Error::Api {
+                code: FR_ALREADY_FRIEND,
+                ..
+            }) => {}
+            Err(e) => return Err(e.into()),
+        }
+        self.became_friends(user_id).await
+    }
+
+    // ============================================================ Phase 6: nhóm
+
+    /// Một nhóm trong cache.
+    pub fn group(&self, group_id: &str) -> Result<Option<Group>> {
+        self.with_store(|s| s.group(group_id))
+    }
+
+    /// Tạo nhóm với các thành viên (bỏ trùng, bỏ chính mình); trả id nhóm mới. Hội thoại nhóm
+    /// được tạo ngay và đưa lên đầu danh sách.
+    pub async fn create_group(&self, name: Option<&str>, member_ids: &[UserId]) -> Result<String> {
+        let zalo = self.zalo()?;
+        let uid = zalo.own_id().to_owned();
+        let members = clean_ids(member_ids, Some(&uid));
+        if members.is_empty() {
+            return Err(Error::Data("hãy chọn ít nhất một thành viên".into()));
+        }
+        let name = name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_owned);
+        self.inner.limiter.acquire(GROUP_ACTION_LIMIT_KEY).await;
+        let res = zalo
+            .create_group(&CreateGroupOptions {
+                name: name.clone(),
+                members,
+            })
+            .await?;
+        let group_id = res.group_id.clone();
+        if group_id.is_empty() {
+            return Err(Error::Data("Zalo không trả về mã nhóm mới".into()));
+        }
+        if !res.error_members.is_empty() {
+            tracing::warn!(
+                n = res.error_members.len(),
+                "một số người chưa được thêm vào nhóm mới"
+            );
+        }
+        let fetched = match self.refresh_group(&zalo, &group_id).await {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::warn!("tải thông tin nhóm mới lỗi: {e}");
+                None
+            }
+        };
+        if fetched.is_none() {
+            // Tạm dựng từ những gì đã biết; sự kiện nhóm / lần đồng bộ sau sẽ ghi đè.
+            let mut member_ids = vec![uid.clone()];
+            member_ids.extend(res.success_members.iter().cloned());
+            let member_ids = clean_ids(&member_ids, None);
+            let g = Group {
+                id: group_id.clone(),
+                name: name.clone().unwrap_or_default(),
+                avatar_url: None,
+                creator_id: Some(uid.clone()),
+                admin_ids: Vec::new(),
+                member_count: u32::try_from(member_ids.len()).unwrap_or(u32::MAX),
+                member_ids,
+            };
+            self.with_store(|s| s.upsert_groups(std::slice::from_ref(&g)))?;
+        }
+        self.with_store(|s| {
+            let mut meta = s
+                .thread_meta(&group_id)?
+                .unwrap_or_else(|| ThreadMeta::new(&group_id, ThreadKind::Group));
+            meta.last_activity = Some(now());
+            s.upsert_thread_meta(&meta)
+        })?;
+        self.emit(AppEvent::ContactsChanged);
+        self.emit(AppEvent::ConversationsChanged);
+        Ok(group_id)
+    }
+
+    /// Thêm thành viên. Người không thêm được (riêng tư, chặn...) → lỗi nêu số người, những
+    /// người còn lại vẫn đã được thêm.
+    pub async fn add_group_members(&self, group_id: &str, user_ids: &[UserId]) -> Result<()> {
+        let zalo = self.zalo()?;
+        let ids = clean_ids(user_ids, Some(zalo.own_id()));
+        if ids.is_empty() {
+            return Err(Error::Data("hãy chọn ít nhất một người".into()));
+        }
+        self.inner.limiter.acquire(GROUP_ACTION_LIMIT_KEY).await;
+        let res = zalo.add_user_to_group(group_id, &ids).await?;
+        let failed = res.error_members.len();
+        self.after_group_change(&zalo, group_id, |g| {
+            for id in ids.iter().filter(|id| !res.error_members.contains(id)) {
+                if !g.member_ids.contains(id) {
+                    g.member_ids.push(id.clone());
+                }
+            }
+        })
+        .await?;
+        if failed > 0 {
+            return Err(Error::Data(format!(
+                "{failed} người chưa được thêm vào nhóm (có thể do cài đặt riêng tư của họ)"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Mời một thành viên ra khỏi nhóm (cần quyền trưởng/phó nhóm).
+    pub async fn remove_group_member(&self, group_id: &str, user_id: &str) -> Result<()> {
+        let zalo = self.zalo()?;
+        if zalo.own_id() == user_id {
+            return Err(Error::Data(
+                "muốn ra khỏi nhóm thì dùng \"Rời nhóm\"".into(),
+            ));
+        }
+        self.inner.limiter.acquire(GROUP_ACTION_LIMIT_KEY).await;
+        let res = zalo.remove_user_from_group(group_id, &[user_id]).await?;
+        if !res.error_members.is_empty() {
+            return Err(Error::Data(
+                "không mời được người này ra khỏi nhóm (cần quyền trưởng hoặc phó nhóm)".into(),
+            ));
+        }
+        self.after_group_change(&zalo, group_id, |g| {
+            g.member_ids.retain(|id| id != user_id);
+            g.admin_ids.retain(|id| id != user_id);
+        })
+        .await
+    }
+
+    /// Đổi tên nhóm (tên rỗng bị từ chối, không để Zalo tự đặt theo giờ).
+    pub async fn rename_group(&self, group_id: &str, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(Error::Data("tên nhóm không được để trống".into()));
+        }
+        let zalo = self.zalo()?;
+        self.inner.limiter.acquire(GROUP_ACTION_LIMIT_KEY).await;
+        zalo.change_group_name(group_id, name).await?;
+        self.after_group_change(&zalo, group_id, |g| g.name = name.to_owned())
+            .await
+    }
+
+    /// Rời nhóm (không im lặng — nhóm thấy thông báo như trên Zalo). Hội thoại nhóm, tin nhắn
+    /// và thông tin nhóm bị xoá khỏi máy (`Store::delete_thread`).
+    pub async fn leave_group(&self, group_id: &str) -> Result<()> {
+        let zalo = self.zalo()?;
+        self.inner.limiter.acquire(GROUP_ACTION_LIMIT_KEY).await;
+        zalo.leave_group(group_id, false).await?;
+        self.forget_group(group_id)
+    }
+
+    /// Sau một thay đổi nhóm thành công: tải lại `getGroupInfo`; lỗi thì sửa tạm bản cache bằng
+    /// `patch`. Phát `ContactsChanged` + `ConversationsChanged`.
+    async fn after_group_change(
+        &self,
+        zalo: &Zalo,
+        group_id: &str,
+        patch: impl FnOnce(&mut Group),
+    ) -> Result<()> {
+        let fetched = match self.refresh_group(zalo, group_id).await {
+            Ok(g) => g,
+            Err(e) => {
+                tracing::warn!("tải lại thông tin nhóm lỗi: {e}");
+                None
+            }
+        };
+        if fetched.is_none() {
+            self.with_store(|s| {
+                if let Some(mut g) = s.group(group_id)? {
+                    patch(&mut g);
+                    g.member_count = g
+                        .member_count
+                        .max(u32::try_from(g.member_ids.len()).unwrap_or(u32::MAX));
+                    s.upsert_groups(std::slice::from_ref(&g))?;
+                }
+                Ok(())
+            })?;
+        }
+        self.emit(AppEvent::ContactsChanged);
+        self.emit(AppEvent::ConversationsChanged);
+        Ok(())
+    }
+
+    // ============================================================ Phase 6: tìm kiếm, cài đặt
+
+    /// Tìm tin trong một hội thoại (không dấu), mới nhất trước.
+    pub fn search_in(&self, thread_id: &str, query: &str, limit: usize) -> Result<Vec<Message>> {
+        self.with_store(|s| s.search_messages_in(thread_id, query, limit))
+    }
+
+    /// Cài đặt ứng dụng (mặc định nếu chưa lưu).
+    pub fn settings(&self) -> Result<Settings> {
+        self.with_store(|s| s.settings())
+    }
+
+    pub fn save_settings(&self, settings: &Settings) -> Result<()> {
+        self.with_store(|s| s.save_settings(settings))
+    }
+
+    /// Dung lượng dữ liệu cục bộ (byte): file CSDL (+ WAL) và thư mục cache media.
+    pub fn cache_size(&self) -> Result<u64> {
+        let db = self.with_store(|s| Ok(s.db_size()))?;
+        let media = self
+            .inner
+            .paths
+            .as_ref()
+            .map_or(0, |p| dir_size(&p.media_cache_dir));
+        Ok(db + media)
+    }
+
+    /// Xoá mọi thứ trong thư mục cache media (giữ thư mục; không đụng tới tin nhắn / CSDL).
+    /// Trả số byte đã giải phóng. Mục nào xoá lỗi thì vẫn xoá tiếp, rồi trả lỗi đầu tiên.
+    pub fn clear_cache(&self) -> Result<u64> {
+        let Some(paths) = self.inner.paths.as_ref() else {
+            return Ok(0);
+        };
+        let dir = &paths.media_cache_dir;
+        let entries = match std::fs::read_dir(dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+            Err(e) => return Err(e.into()),
+        };
+        let mut freed = 0;
+        let mut first_err: Option<std::io::Error> = None;
+        for entry in entries {
+            let r = entry.and_then(|entry| {
+                let path = entry.path();
+                let meta = std::fs::symlink_metadata(&path)?;
+                if meta.is_dir() {
+                    let size = dir_size(&path);
+                    std::fs::remove_dir_all(&path)?;
+                    Ok(size)
+                } else {
+                    std::fs::remove_file(&path)?;
+                    Ok(meta.len())
+                }
+            });
+            match r {
+                Ok(n) => freed += n,
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                }
+            }
+        }
+        match first_err {
+            Some(e) => Err(e.into()),
+            None => Ok(freed),
+        }
+    }
+}
+
+/// Tổng dung lượng file trong `dir` (đệ quy, không theo symlink; lỗi đọc → bỏ qua).
+fn dir_size(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .map(|e| match std::fs::symlink_metadata(e.path()) {
+            Ok(m) if m.is_dir() => dir_size(&e.path()),
+            Ok(m) if m.is_file() => m.len(),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Bỏ id rỗng / trùng / `skip` (thường là chính mình), giữ thứ tự.
+fn clean_ids(ids: &[UserId], skip: Option<&str>) -> Vec<UserId> {
+    let mut seen = std::collections::HashSet::new();
+    ids.iter()
+        .map(|id| id.trim())
+        .filter(|id| !id.is_empty() && Some(*id) != skip && seen.insert(*id))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Số điện thoại người dùng gõ → dạng gửi Zalo: bỏ khoảng trắng / `.` / `-` / `()`, `+84…` →
+/// `84…` (số bắt đầu `0` được zproto đổi sang `84…`). Lỗi nếu còn ký tự khác hoặc độ dài lạ.
+fn normalize_phone_input(phone: &str) -> Result<String> {
+    let cleaned: String = phone
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '.' | '-' | '(' | ')'))
+        .collect();
+    let digits = cleaned.strip_prefix('+').unwrap_or(&cleaned);
+    if !(8..=15).contains(&digits.len()) || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err(Error::Data("số điện thoại không hợp lệ".into()));
+    }
+    Ok(digits.to_owned())
 }
 
 /// Phân loại lỗi cho giao diện (crate `app` không phụ thuộc trực tiếp `zproto`).
@@ -1289,6 +1853,34 @@ fn raw_for_quote(m: &Message) -> RawMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phone_input_normalized() {
+        assert_eq!(
+            normalize_phone_input(" 090 123-4567 ").unwrap(),
+            "0901234567"
+        );
+        assert_eq!(
+            normalize_phone_input("+84 90 1234567").unwrap(),
+            "84901234567"
+        );
+        assert_eq!(
+            normalize_phone_input("(090) 1234.567").unwrap(),
+            "0901234567"
+        );
+        for bad in ["", "abc", "0901x34567", "123", "+", "12345678901234567"] {
+            assert!(normalize_phone_input(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn clean_ids_dedup_and_skip() {
+        let ids: Vec<UserId> = ["a", " b ", "a", "", "me", "c"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect();
+        assert_eq!(clean_ids(&ids, Some("me")), ["a", "b", "c"]);
+    }
 
     #[test]
     fn reaction_replace_and_remove() {

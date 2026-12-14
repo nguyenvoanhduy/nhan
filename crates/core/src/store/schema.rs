@@ -78,6 +78,16 @@ const MIGRATIONS: &[&str] = &[
         value  TEXT NOT NULL
     ) STRICT;
     "#,
+    // v2 — lời mời kết bạn đã nhận (chưa xử lý). Hồ sơ người mời nằm ở `users` (không dùng
+    // khoá ngoại: lời mời có thể tới trước hồ sơ). `IF NOT EXISTS` để chạy lại vô hại.
+    r#"
+    CREATE TABLE IF NOT EXISTS friend_requests (
+        user_id         TEXT PRIMARY KEY NOT NULL,
+        message         TEXT NOT NULL DEFAULT '',
+        received_at_ms  INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS friend_requests_time ON friend_requests (received_at_ms DESC);
+    "#,
 ];
 
 /// Phiên bản schema mà mã nguồn này tạo ra.

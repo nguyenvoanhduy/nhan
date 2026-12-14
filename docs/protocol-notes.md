@@ -357,6 +357,8 @@ Mặc định response mã hoá (mục 4.4) trừ khi ghi khác. Trường `imei
 | findUser | GET `friend[0]/api/friend/profile/get?params=enc` | `{phone, avatar_size:240, language, imei, reqSrc:40}`; nếu `language=="vi"` và số bắt đầu `0` → đổi thành `84...` | `UserBasic {uid, zalo_name, display_name, avatar, cover, status, gender, dob, sdob, globalId}`; lỗi `216` có lẽ = không tìm thấy |
 | sendFriendRequest | POST `friend[0]/api/friend/sendreq` | `{toid, msg, reqsrc:30, imei, language, srcParams: JSON{"uidTo":toid}}` | `""` |
 | acceptFriendRequest | POST `friend[0]/api/friend/accept` | `{fid, language}` | `""` |
+| getFriendRecommendations | GET `friend[0]/api/friend/recommendsv2/list?params=enc` | `{imei}` | `{recommItems: [{dataInfo: {userId, displayName, avatar, recommType, recommTime, recommInfo:{message}}}]}` — `recommType==2` = **lời mời đã nhận**, còn lại là gợi ý. Live: decode OK (Phase 6). Đơn vị `recommTime` chưa rõ (xử lý ms, số nhỏ thì giây). Mã lỗi khi gửi lời mời: `225` = đã là bạn, `222` = họ đã mời mình (Zalo coi như chấp nhận) |
+| getSentFriendRequest | GET `friend[0]/api/friend/requested/list?params=enc` | `{imei}` | map `uid → {userId, displayName, avatar, fReqInfo:{message, time}}`; lỗi `112` = không có lời mời nào (map rỗng) |
 | getFriendOnlines | GET `profile[0]/api/social/friend/onlines?params=enc` | `{imei}` | `{predefine[], ownerStatus, onlines:[{userId, status}]}` — `status` là chuỗi JSON, lấy `.status` bên trong |
 | lastOnline | GET `profile[0]/api/social/profile/lastOnline?params=enc` | `{uid, conv_type:1, imei}` | `{settings:{show_online_status}, lastOnline}` |
 

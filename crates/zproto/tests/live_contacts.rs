@@ -103,3 +103,56 @@ async fn read_misc() {
     let stickers = zalo.get_stickers("hi").await.expect("getStickers");
     println!("getStickers(\"hi\"): {} sticker", stickers.len());
 }
+
+/// Phase 6: lời mời kết bạn (đã nhận / đã gửi) và `findUser` bằng **số của chính mình**.
+/// Chỉ đọc; chỉ in số lượng / bool.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "cần phiên Zalo thật (tài khoản phụ)"]
+async fn read_friend_requests_and_find_self() {
+    let zalo = login().await;
+    let me = zalo.own_id().to_owned();
+
+    pause().await;
+    let recs = zalo
+        .get_friend_recommendations()
+        .await
+        .expect("getFriendRecommendations");
+    println!(
+        "getFriendRecommendations: {} mục, {} lời mời đã nhận, có lời nhắn={}, có thời điểm={}",
+        recs.recomm_items.len(),
+        recs.received_requests().count(),
+        recs.received_requests()
+            .filter(|d| d
+                .recomm_info
+                .as_ref()
+                .and_then(|i| i.message.as_ref())
+                .is_some())
+            .count(),
+        recs.received_requests()
+            .filter(|d| d.recomm_time.is_some())
+            .count(),
+    );
+
+    pause().await;
+    let sent = zalo
+        .get_sent_friend_requests()
+        .await
+        .expect("getSentFriendRequest");
+    println!("getSentFriendRequest: {} lời mời đã gửi", sent.len());
+
+    pause().await;
+    let acc = zalo.fetch_account_info().await.expect("fetchAccountInfo");
+    match acc.phone_number.as_deref().filter(|p| !p.is_empty()) {
+        Some(phone) => {
+            pause().await;
+            match zalo.find_user(phone).await {
+                Ok(u) => println!("findUser(số của mình): là mình={}", u.uid == me),
+                Err(zproto::Error::Api { code, .. }) => {
+                    println!("findUser(số của mình): Zalo trả mã {code}")
+                }
+                Err(e) => panic!("findUser: {e}"),
+            }
+        }
+        None => println!("fetchAccountInfo không có số điện thoại → bỏ qua findUser"),
+    }
+}
