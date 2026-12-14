@@ -6,10 +6,11 @@
 
 use dioxus::prelude::*;
 use shared::Timestamp;
-use shared::model::{Content, Mention, Message, SendStatus, ThreadKind};
+use shared::model::{Content, Mention, Message, SendStatus, TextStyle, ThreadKind};
 
 use super::ThreadMsgs;
 use super::attach::ext_color;
+use super::styles::{Mark, Seg, is_group_link, layout};
 use super::voice::VoicePlayer;
 use crate::icons::{I, Icon};
 use crate::ui::avatar::Avatar;
@@ -17,7 +18,7 @@ use crate::ui::format::{domain, duration, file_ext, file_size, when_label};
 use crate::ui::lightbox::Gallery;
 use crate::ui::media::{media_src, save_to_disk};
 use crate::ui::poll::PollCard;
-use crate::ui::state::{use_backend, use_ui};
+use crate::ui::state::{Dialog, use_backend, use_ui};
 use crate::util::now;
 
 /// Nội dung hiển thị không cần khung bong bóng (ảnh/sticker/GIF/video không chú thích).
@@ -45,6 +46,14 @@ fn fit(width: Option<u32>, height: Option<u32>) -> (u32, u32) {
             )
         }
         _ => (260, 195),
+    }
+}
+
+/// Khung video theo tỉ lệ thật (dọc không bị cắt): tối đa 300×340; chưa biết → 300×169 (16:9).
+fn video_fit(width: Option<u32>, height: Option<u32>) -> (u32, u32) {
+    match (width, height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => fit(Some(w), Some(h)),
+        _ => (300, 169),
     }
 }
 
@@ -124,7 +133,7 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
     };
     match msg.content.clone() {
         Content::Text { text } => rsx! {
-            RichText { text, mentions: msg.mentions.clone() }
+            RichText { text, mentions: msg.mentions.clone(), styles: msg.styles.clone() }
         },
         Content::Image {
             url,
@@ -281,7 +290,8 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
             thumb_url,
             duration_ms,
             caption,
-            ..
+            width,
+            height,
         } => rsx! {
             VideoCard {
                 msg_id: msg.id.clone(),
@@ -290,9 +300,10 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
                 duration_ms,
                 status,
                 time: time_pill_text.clone(),
+                size: video_fit(width, height),
             }
             if let Some(c) = caption.filter(|c| !c.trim().is_empty()) {
-                div { class: "mt-1.5 max-w-[300px]",
+                div { class: "mt-1.5", style: "max-width:{video_fit(width, height).0}px",
                     RichText { text: c, mentions: msg.mentions.clone() }
                 }
             }
@@ -370,14 +381,20 @@ fn VideoCard(
     duration_ms: Option<u64>,
     status: SendStatus,
     time: Option<String>,
+    /// Kích thước khung (px), theo tỉ lệ thật của video (`video_fit`).
+    size: (u32, u32),
 ) -> Element {
     let mut playing = use_signal(|| false);
     let mut failed = use_signal(|| false);
     let ready = !url.is_empty();
+    let (w, h) = size;
+    let portrait = h > w;
     rsx! {
         div {
-            class: "relative h-[169px] w-[300px] max-w-full overflow-hidden rounded-lg bg-[#1f2329]",
+            class: "relative max-w-full overflow-hidden rounded-lg bg-[#1f2329]",
+            style: "width:{w}px;height:{h}px",
             "data-video-msg": "{msg_id}",
+            "data-portrait": portrait,
             if playing() && !failed() {
                 video {
                     class: "h-full w-full bg-black object-contain",
@@ -648,45 +665,104 @@ fn ReminderCard(title: String, at: Option<Timestamp>) -> Element {
     }
 }
 
-/// Đoạn chữ, tô màu phần @nhắc tên (vị trí theo UTF-16 như Zalo).
+/// Đoạn chữ: kiểu chữ Zalo (đậm, nghiêng, gạch, màu, cỡ, danh sách, thụt lề), @nhắc tên và link
+/// (vị trí theo UTF-16 như Zalo). Link `zalo.me/g/...` mở hộp thoại vào nhóm thay vì trình duyệt.
 #[component]
-fn RichText(text: String, mentions: Vec<Mention>) -> Element {
-    let parts = split_mentions(&text, &mentions);
+pub fn RichText(
+    text: String,
+    mentions: Vec<Mention>,
+    #[props(default)] styles: Vec<TextStyle>,
+) -> Element {
+    let ui = use_ui();
+    let lines = layout(&text, &styles, &mentions);
+    let by_line = lines.iter().any(|l| l.mark.is_some() || l.indent > 0);
+    let seg_view = move |i: usize, seg: Seg| {
+        let mut class = String::new();
+        if seg.bold {
+            class.push_str(" font-semibold");
+        }
+        if seg.italic {
+            class.push_str(" italic");
+        }
+        if seg.mention {
+            class.push_str(" font-medium text-primary");
+        }
+        let css = seg.css();
+        match seg.link.clone() {
+            Some(url) if is_group_link(&url) => {
+                let target = url.clone();
+                rsx! {
+                    a {
+                        key: "{i}",
+                        href: "{url}",
+                        class: "cursor-pointer text-primary {class}",
+                        style: "{css}",
+                        title: "Xem nhóm và tham gia",
+                        "data-group-link": "1",
+                        onclick: move |e| {
+                            e.prevent_default();
+                            e.stop_propagation();
+                            let mut dialog = ui.dialog;
+                            dialog.set(Some(Dialog::JoinGroup(target.clone())));
+                        },
+                        "{seg.text}"
+                    }
+                }
+            }
+            Some(url) => rsx! {
+                ExtLink { key: "{i}", href: url, class: format!("text-primary hover:opacity-80 {class}"),
+                    span { style: "{css}", "{seg.text}" }
+                }
+            },
+            None => rsx! {
+                span { key: "{i}", class: "{class}", style: "{css}", "{seg.text}" }
+            },
+        }
+    };
+    if !by_line {
+        // Như cũ: một khối, `\n` giữ nguyên.
+        let mut segs: Vec<Seg> = Vec::new();
+        for (n, l) in lines.into_iter().enumerate() {
+            if n > 0 {
+                segs.push(Seg {
+                    text: "\n".into(),
+                    ..Seg::default()
+                });
+            }
+            segs.extend(l.segs);
+        }
+        return rsx! {
+            div { class: "whitespace-pre-wrap break-words text-[15px] leading-snug text-gray-900", "data-rich": "{styles.len()}",
+                for (i, seg) in segs.into_iter().enumerate() {
+                    {seg_view(i, seg)}
+                }
+            }
+        };
+    }
     rsx! {
-        div { class: "whitespace-pre-wrap break-words text-[15px] leading-snug text-gray-900",
-            for (i, (part, is_mention)) in parts.into_iter().enumerate() {
-                if is_mention {
-                    span { key: "{i}", class: "font-medium text-primary", "{part}" }
-                } else {
-                    span { key: "{i}", "{part}" }
+        div { class: "break-words text-[15px] leading-snug text-gray-900", "data-rich": "{styles.len()}",
+            for (n, line) in lines.into_iter().enumerate() {
+                div {
+                    key: "{n}",
+                    class: "flex whitespace-pre-wrap",
+                    style: if line.indent > 0 { format!("padding-left:{}px", u32::from(line.indent) * 20) } else { String::new() },
+                    match line.mark {
+                        Some(Mark::Bullet) => rsx! { span { class: "w-5 shrink-0 select-none text-gray-500", "•" } },
+                        Some(Mark::Number(k)) => rsx! { span { class: "min-w-5 shrink-0 select-none pr-1 tabular-nums text-gray-500", "{k}." } },
+                        None => rsx! {},
+                    }
+                    span { class: "min-w-0 flex-1",
+                        if line.segs.is_empty() {
+                            br {}
+                        }
+                        for (i, seg) in line.segs.into_iter().enumerate() {
+                            {seg_view(i, seg)}
+                        }
+                    }
                 }
             }
         }
     }
-}
-
-/// Tách chữ thành các đoạn (chữ, có-phải-mention). Bỏ qua mention sai vị trí.
-pub fn split_mentions(text: &str, mentions: &[Mention]) -> Vec<(String, bool)> {
-    let units: Vec<u16> = text.encode_utf16().collect();
-    let mut ms: Vec<&Mention> = mentions.iter().collect();
-    ms.sort_by_key(|m| m.pos);
-    let mut out = Vec::new();
-    let mut at = 0usize;
-    for m in ms {
-        let (start, end) = (m.pos as usize, (m.pos + m.len) as usize);
-        if start < at || end > units.len() || start >= end {
-            continue;
-        }
-        if start > at {
-            out.push((String::from_utf16_lossy(&units[at..start]), false));
-        }
-        out.push((String::from_utf16_lossy(&units[start..end]), true));
-        at = end;
-    }
-    if at < units.len() {
-        out.push((String::from_utf16_lossy(&units[at..]), false));
-    }
-    out
 }
 
 #[cfg(test)]
@@ -699,17 +775,5 @@ mod tests {
             osm_url(10.779_783, 106.686_404),
             "https://www.openstreetmap.org/?mlat=10.779783&mlon=106.686404#map=17/10.779783/106.686404"
         );
-    }
-
-    #[test]
-    fn mentions_split_by_utf16() {
-        let m = Mention {
-            user_id: "1".into(),
-            pos: 0,
-            len: 10,
-        };
-        let parts = split_mentions("@Hoàng Nam xem nhé", &[m]);
-        assert_eq!(parts[0], ("@Hoàng Nam".to_string(), true));
-        assert_eq!(parts[1], (" xem nhé".to_string(), false));
     }
 }

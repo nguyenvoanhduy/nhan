@@ -5,25 +5,73 @@
 //! (hoặc của video duy nhất) —, ghi âm tin nhắn thoại (nút micro khi ô trống), bảng sticker,
 //! "Tạo bình chọn" (nhóm). Nhóm
 //! chỉ cho trưởng/phó nhóm gửi tin → thành viên thường thấy thông báo thay cho ô soạn tin.
+//!
+//! Phase 6.7: định dạng chữ (nút "Aa" → thanh B/I/U/S, màu, cỡ, danh sách; Ctrl+B/I/U) — kiểu chữ
+//! là các đoạn UTF-16 trên chữ thô (`styles.rs`), vẽ bằng lớp phủ dưới ô nhập; tin quan trọng /
+//! khẩn cấp và tin tự huỷ (nút cờ); tin nhắn nhanh (gõ "/từ khoá"); xem trước link khi chữ có URL
+//! (gửi bằng `send_link` nếu giữ thẻ xem trước).
 
 use dioxus::prelude::*;
-use shared::model::{Message, ThreadKind};
+use shared::model::{
+    LinkPreview, Message, QuickMessage, SendOptions, StyleKind, TextStyle, ThreadKind, Urgency,
+};
 
 use super::attach::{self, AttachTray, Attachment, Batch};
+use super::format_bar::{
+    FormatBar, LinkCard, OptionChips, OptionMenu, QuickPopup, StyledOverlay, filter_quick,
+    quick_query,
+};
 use super::mention::{self, ALL_ID, ALL_NAME, Candidate, Query};
 use super::scroll_to_bottom;
 use super::sticker::StickerPicker;
+use super::styles::{self, CHAR_KINDS, Pending};
 use super::voice::VoiceRecorder;
 use crate::backend::SharedBackend;
 use crate::icons::{I, Icon};
 use crate::ui::avatar::Avatar;
 use crate::ui::format::{preview_text, sender_label};
 use crate::ui::group::Perms;
-use crate::ui::state::{Dialog, use_backend, use_ui};
-use crate::util::now_ms;
+use crate::ui::state::{Dialog, View, use_backend, use_ui};
+use crate::util::{now_ms, sleep};
 
 const TYPING_EVERY_MS: i64 = 3000;
 const INPUT_ID: &str = "composer-input";
+const OVERLAY_ID: &str = "composer-overlay";
+/// Chờ người dùng gõ xong URL rồi mới hỏi xem trước link.
+const LINK_DEBOUNCE_MS: u32 = 600;
+/// Số tin nhắn nhanh tối đa trong popup.
+const MAX_QUICK: usize = 8;
+
+/// Vùng chọn hiện tại của ô soạn tin (UTF-16).
+async fn read_selection() -> (u32, u32) {
+    let v = document::eval(&format!(
+        "const el = document.getElementById('{INPUT_ID}'); \
+         return el ? [el.selectionStart, el.selectionEnd] : [0, 0];"
+    ))
+    .join::<Vec<u32>>()
+    .await
+    .unwrap_or_default();
+    (
+        v.first().copied().unwrap_or(0),
+        v.get(1).copied().unwrap_or(0),
+    )
+}
+
+/// Focus lại ô soạn tin, giữ nguyên vùng chọn (không đợi — chữ gõ ngay sau không bị dời chỗ).
+fn focus_input() {
+    let _ = document::eval(&format!(
+        "const el = document.getElementById('{INPUT_ID}'); \
+         if (el && document.activeElement !== el) el.focus();"
+    ));
+}
+
+/// Đặt vùng chọn (sau khi DOM cập nhật) và focus ô soạn tin.
+fn set_selection(start: u32, end: u32) {
+    let _ = document::eval(&format!(
+        "setTimeout(() => {{ const el = document.getElementById('{INPUT_ID}'); \
+         if (el) {{ el.focus(); el.setSelectionRange({start}, {end}); }} }}, 30);"
+    ));
+}
 const PICK_IMAGE_ID: &str = "pick-image";
 const PICK_FILE_ID: &str = "pick-file";
 /// Số gợi ý tối đa trong popup @nhắc tên.
@@ -74,6 +122,63 @@ pub fn Composer(
     let mut picked = use_signal(Vec::<Candidate>::new);
     let mut query = use_signal(|| None::<Query>);
     let mut sel = use_signal(|| 0usize);
+    // Kiểu chữ trên `draft` (UTF-16), kiểu chờ áp cho chữ gõ tiếp, vùng chọn đã biết.
+    let mut spans = use_signal(Vec::<TextStyle>::new);
+    let mut pending = use_signal(Pending::new);
+    let mut caret = use_signal(|| (0u32, 0u32));
+    let mut fmt_open = use_signal(|| false);
+    // Mức độ / tự huỷ cho tin chữ kế tiếp.
+    let mut urgency = use_signal(|| Urgency::Normal);
+    let mut ttl = use_signal(|| None::<u64>);
+    let mut opt_menu = use_signal(|| false);
+    // Tin nhắn nhanh: popup đang chọn mục nào, đã đóng bằng Esc, mở bằng nút ⚡.
+    let mut qsel = use_signal(|| 0usize);
+    let mut quick_closed = use_signal(|| false);
+    let mut quick_forced = use_signal(|| false);
+    let quick_all = use_memo({
+        let backend = backend.clone();
+        move || {
+            (ui.quick_rev)();
+            backend.quick_messages()
+        }
+    });
+    // Xem trước link: URL đang xét, kết quả, đang tải, URL người dùng đã bỏ xem trước.
+    let mut link_url = use_signal(|| None::<String>);
+    let mut preview = use_signal(|| None::<LinkPreview>);
+    let mut link_loading = use_signal(|| false);
+    let mut dismissed = use_signal(|| None::<String>);
+    use_effect({
+        let backend = backend.clone();
+        move || {
+            let url = styles::first_link(&draft());
+            if url == *link_url.peek() {
+                return;
+            }
+            link_url.set(url.clone());
+            preview.set(None);
+            link_loading.set(false);
+            let Some(u) = url else {
+                return;
+            };
+            if dismissed.peek().as_deref() == Some(u.as_str()) {
+                return;
+            }
+            let backend = backend.clone();
+            spawn(async move {
+                sleep(LINK_DEBOUNCE_MS).await;
+                if link_url.peek().as_deref() != Some(u.as_str()) {
+                    return;
+                }
+                link_loading.set(true);
+                let res = backend.link_preview(&u).await;
+                if link_url.peek().as_deref() != Some(u.as_str()) {
+                    return;
+                }
+                link_loading.set(false);
+                preview.set(res.ok().flatten());
+            });
+        }
+    });
     let group = kind == ThreadKind::Group;
     let enter_to_send = (ui.settings)().enter_to_send;
     let send_hint = if enter_to_send { "Enter" } else { "Ctrl+Enter" };
@@ -109,7 +214,7 @@ pub fn Composer(
     let send = {
         let (backend, id) = (backend.clone(), id.clone());
         move || {
-            let text = draft.peek().trim().to_string();
+            let (text, text_styles) = styles::finalize(&draft.peek(), &spans.peek());
             let items = attachments.peek().clone();
             if text.is_empty() && items.is_empty() {
                 return;
@@ -139,12 +244,32 @@ pub fn Composer(
             // Chữ thành chú thích của ảnh/album/video (trừ khi đang trả lời một tin: chú thích
             // không mang được trích dẫn → gửi thành tin chữ riêng như trước).
             let as_caption = !text.is_empty() && quote.is_none() && batch.takes_caption();
+            let opts = SendOptions {
+                styles: text_styles,
+                urgency: *urgency.peek(),
+                ttl_ms: *ttl.peek(),
+            };
+            // Giữ thẻ xem trước link → gửi dạng thẻ link (không kèm kiểu chữ / mức độ / tự huỷ).
+            let link = preview
+                .peek()
+                .clone()
+                .filter(|p| {
+                    text.contains(&p.url) && dismissed.peek().as_deref() != Some(p.url.as_str())
+                })
+                .filter(|_| quote.is_none() && opts == SendOptions::default() && batch.is_empty())
+                .map(|p| p.url);
             if !text.is_empty() {
                 draft.set(String::new());
+                spans.set(Vec::new());
+                pending.set(Vec::new());
                 reply.set(None);
                 picked.set(Vec::new());
                 query.set(None);
                 last_typing.set(0);
+                urgency.set(Urgency::Normal);
+                ttl.set(None);
+                preview.set(None);
+                dismissed.set(None);
             }
             let (backend, id) = (backend.clone(), id.clone());
             // Scope của App: chuyển hội thoại khi đang gửi không huỷ việc gửi.
@@ -157,9 +282,17 @@ pub fn Composer(
                         .await;
                 }
                 if !text.is_empty() && !as_caption {
-                    let res = backend
-                        .send_message(&id, kind, &text, quote, mentions)
-                        .await;
+                    let res = match link {
+                        Some(url) => {
+                            let note = (text.trim() != url).then(|| text.clone());
+                            backend.send_link(&id, kind, &url, note).await
+                        }
+                        None => {
+                            backend
+                                .send_message_with(&id, kind, &text, quote, mentions, opts)
+                                .await
+                        }
+                    };
                     scroll_to_bottom();
                     if let Err(e) = res {
                         ui.toast(e);
@@ -180,6 +313,9 @@ pub fn Composer(
         let text = draft.peek().clone();
         let (next, caret) = mention::insert(&text, &q, &c.label());
         let total = mention::utf16_len(&next);
+        spans.with_mut(|sp| {
+            styles::apply_input(sp, &text, &next, &[]);
+        });
         draft.set(next);
         query.set(None);
         if !picked.peek().iter().any(|p| p.user_id == c.user_id) {
@@ -196,7 +332,24 @@ pub fn Composer(
     let on_input = {
         let (backend, id) = (backend.clone(), id.clone());
         move |e: FormEvent| {
-            let v = e.value();
+            let mut v = e.value();
+            let old = draft.peek().clone();
+            let mut sp = spans.peek().clone();
+            let (at, inserted) = styles::apply_input(&mut sp, &old, &v, &pending.peek());
+            if inserted > 0 && !pending.peek().is_empty() {
+                pending.set(Vec::new());
+            }
+            // Xuống dòng trong danh sách → thêm tiền tố cho dòng mới (hoặc thoát danh sách).
+            let newline = inserted == 1
+                && styles::byte_at(&v, at) < v.len()
+                && v[styles::byte_at(&v, at)..].starts_with('\n');
+            if newline && let Some(c) = styles::continue_list(&mut v, &mut sp, at) {
+                set_selection(c, c);
+            }
+            spans.set(sp);
+            if !v.starts_with('/') {
+                quick_closed.set(false);
+            }
             let typing_now = !v.trim().is_empty();
             let maybe_mention = group && v.contains('@');
             draft.set(v.clone());
@@ -232,6 +385,136 @@ pub fn Composer(
             }
         }
     };
+
+    // Bật/tắt một kiểu chữ: có bôi đen → áp cho vùng đó; không → áp cho chữ gõ tiếp.
+    let format = move |kind: StyleKind| {
+        spawn(async move {
+            let (a, b) = read_selection().await;
+            let (a, b) = (a.min(b), a.max(b));
+            if a < b {
+                spans.with_mut(|sp| {
+                    styles::toggle(sp, kind, a, b);
+                });
+            } else {
+                let now_on =
+                    styles::typing_kinds(&spans.peek(), a, &pending.peek()).contains(&kind);
+                pending.with_mut(|p| {
+                    p.retain(|(k, _)| *k != kind);
+                    p.push((kind, !now_on));
+                });
+            }
+            focus_input();
+            caret.set((a, b));
+        });
+    };
+    let list = move |ordered: bool| {
+        spawn(async move {
+            let sel0 = read_selection().await;
+            let mut text = draft.peek().clone();
+            let mut sp = spans.peek().clone();
+            let (a, b) = styles::toggle_list(&mut text, &mut sp, sel0, ordered);
+            spans.set(sp);
+            draft.set(text);
+            set_selection(a, b);
+            caret.set((a, b));
+        });
+    };
+    let clear_format = move || {
+        spawn(async move {
+            let (a, b) = read_selection().await;
+            let (a, b) = (a.min(b), a.max(b));
+            if a < b {
+                spans.with_mut(|sp| {
+                    for k in CHAR_KINDS {
+                        styles::remove(sp, k, a, b);
+                    }
+                });
+            } else {
+                spans.set(Vec::new());
+            }
+            pending.set(Vec::new());
+            focus_input();
+        });
+    };
+    // Cập nhật vùng chọn đã biết (để thanh định dạng sáng đúng nút).
+    // `moved`: con trỏ được dời bằng chuột / phím mũi tên → bỏ kiểu chữ "chờ gõ".
+    let track = move |moved: bool| {
+        if !*fmt_open.peek() {
+            return;
+        }
+        spawn(async move {
+            let s = read_selection().await;
+            if s != *caret.peek() {
+                caret.set(s);
+                if moved {
+                    pending.set(Vec::new());
+                }
+            }
+        });
+    };
+    let active_kinds: Vec<StyleKind> = {
+        let (a, b) = caret();
+        let (a, b) = (a.min(b), a.max(b));
+        let sp = spans.read();
+        if a < b {
+            CHAR_KINDS
+                .into_iter()
+                .filter(|k| styles::covers(&sp, *k, a, b))
+                .collect()
+        } else {
+            styles::typing_kinds(&sp, a, &pending.read())
+        }
+    };
+    // Tin nhắn nhanh.
+    let quick_items: Vec<QuickMessage> = {
+        let d = draft();
+        let q = if quick_forced() {
+            Some(quick_query(&d).unwrap_or(""))
+        } else if quick_closed() {
+            None
+        } else {
+            quick_query(&d)
+        };
+        match q {
+            Some(q) => filter_quick(&quick_all.read(), q)
+                .into_iter()
+                .take(MAX_QUICK)
+                .collect(),
+            None => Vec::new(),
+        }
+    };
+    let quick_open = !quick_items.is_empty();
+    let n_quick = quick_items.len();
+    let qactive = qsel().min(n_quick.saturating_sub(1));
+    let quick_for_keys = quick_items.clone();
+    let mut insert_quick = move |m: QuickMessage| {
+        let cur = draft.peek().clone();
+        let next = if quick_query(&cur).is_some() || cur.trim().is_empty() {
+            m.text.clone()
+        } else if cur.ends_with(char::is_whitespace) {
+            format!("{cur}{}", m.text)
+        } else {
+            format!("{cur} {}", m.text)
+        };
+        let mut sp = spans.peek().clone();
+        styles::apply_input(&mut sp, &cur, &next, &[]);
+        let end = styles::u16len(&next);
+        spans.set(sp);
+        draft.set(next);
+        quick_forced.set(false);
+        quick_closed.set(false);
+        set_selection(end, end);
+    };
+    let manage_quick = move |_| {
+        quick_forced.set(false);
+        let mut view = ui.view;
+        view.set(View::Settings);
+        let _ = document::eval(
+            "setTimeout(() => document.getElementById('settings-quick')?.scrollIntoView({block: 'start'}), 120);",
+        );
+    };
+    let styled = !spans.read().is_empty();
+    let show_link = link_url().filter(|u| dismissed().as_deref() != Some(u.as_str()));
 
     let text = draft();
     let lines = text.lines().count().max(1) + usize::from(text.ends_with('\n'));
@@ -282,7 +565,15 @@ pub fn Composer(
 
     rsx! {
         footer { class: "relative shrink-0 border-t border-line bg-surface",
-            if popup_open {
+            if quick_open {
+                QuickPopup {
+                    items: quick_items.clone(),
+                    active: qactive,
+                    on_hover: move |i| qsel.set(i),
+                    on_pick: insert_quick,
+                    on_manage: manage_quick,
+                }
+            } else if popup_open {
                 div {
                     class: "absolute bottom-full left-3 z-30 mb-1 w-80 overflow-hidden rounded-lg border border-line bg-surface py-1 shadow-xl",
                     role: "listbox",
@@ -341,6 +632,51 @@ pub fn Composer(
                         Icon { name: I::Chart }
                     }
                 }
+                button {
+                    class: if fmt_open() { "rounded-md bg-primary-soft px-1.5 py-1 text-[14px] font-semibold text-primary" } else { "rounded-md px-1.5 py-1 text-[14px] font-semibold text-gray-600 hover:bg-gray-100 hover:text-primary" },
+                    title: "Định dạng chữ",
+                    aria_pressed: fmt_open(),
+                    "data-testid": "format-toggle",
+                    onclick: move |_| {
+                        fmt_open.toggle();
+                        let _ = document::eval(&format!("document.getElementById('{INPUT_ID}')?.focus();"));
+                    },
+                    span { class: "font-serif", "Aa" }
+                }
+                button {
+                    class: tool_btn,
+                    title: "Tin nhắn nhanh (gõ / để chọn)",
+                    onclick: move |_| {
+                        qsel.set(0);
+                        quick_forced.toggle();
+                        let _ = document::eval(&format!("document.getElementById('{INPUT_ID}')?.focus();"));
+                    },
+                    Icon { name: I::Zap }
+                }
+                div { class: "relative",
+                    button {
+                        class: if urgency() != Urgency::Normal || ttl().is_some() { "rounded-md bg-primary-soft p-1.5 text-primary" } else { tool_btn },
+                        title: "Đánh dấu quan trọng / khẩn cấp, tin tự huỷ",
+                        "data-testid": "send-option-button",
+                        onclick: move |_| opt_menu.toggle(),
+                        Icon { name: I::Flag }
+                    }
+                    if opt_menu() {
+                        OptionMenu {
+                            urgency: urgency(),
+                            ttl: ttl(),
+                            on_urgency: move |u| {
+                                urgency.set(u);
+                                opt_menu.set(false);
+                            },
+                            on_ttl: move |v| {
+                                ttl.set(v);
+                                opt_menu.set(false);
+                            },
+                            on_close: move |_| opt_menu.set(false),
+                        }
+                    }
+                }
                 input {
                     id: PICK_IMAGE_ID,
                     r#type: "file",
@@ -357,7 +693,32 @@ pub fn Composer(
                     onchange: on_pick(PICK_FILE_ID),
                 }
             }
+            if fmt_open() {
+                FormatBar {
+                    active: active_kinds,
+                    on_toggle: format,
+                    on_list: list,
+                    on_clear: move |_| clear_format(),
+                }
+            }
             AttachTray { tray: attachments }
+            if let (Some(u), 0) = (show_link, n_files) {
+                LinkCard {
+                    url: u.clone(),
+                    preview: preview(),
+                    loading: link_loading(),
+                    on_dismiss: move |_| {
+                        dismissed.set(link_url.peek().clone());
+                        preview.set(None);
+                    },
+                }
+            }
+            OptionChips {
+                urgency: urgency(),
+                ttl: ttl(),
+                on_clear_urgency: move |_| urgency.set(Urgency::Normal),
+                on_clear_ttl: move |_| ttl.set(None),
+            }
             if let Some(q) = reply() {
                 div { class: "flex items-start gap-3 border-b border-line bg-gray-50 px-4 py-2",
                     Icon { name: I::Reply, size: 18, class: "mt-0.5 text-primary" }
@@ -381,10 +742,37 @@ pub fn Composer(
             }
             // Ẩn (không gỡ) khi ghi âm: giữ listener dán ảnh và nội dung đang soạn.
             div { class: if recording() { "hidden" } else { "flex items-end gap-2 px-4 py-3" },
+                div { class: "relative min-w-0 flex-1",
+                if styled {
+                    StyledOverlay { id: OVERLAY_ID, text: text.clone(), spans: spans() }
+                }
                 textarea {
                     id: INPUT_ID,
-                    class: "scroll-thin max-h-40 flex-1 resize-none bg-transparent text-[15px] leading-6 outline-none placeholder:text-gray-400",
+                    class: "scroll-thin relative block max-h-40 w-full resize-none bg-transparent text-[15px] leading-6 outline-none placeholder:text-gray-400",
+                    class: if styled { "text-transparent caret-gray-900 selection:bg-primary/25 selection:text-transparent" },
+                    "data-styled": styled,
                     rows: "{rows}",
+                    onscroll: move |e| {
+                        let top = e.scroll_top();
+                        let _ = document::eval(&format!(
+                            "const o = document.getElementById('{OVERLAY_ID}'); if (o) o.scrollTop = {top};"
+                        ));
+                    },
+                    onkeyup: move |e| {
+                        let nav = matches!(
+                            e.key(),
+                            Key::ArrowLeft
+                                | Key::ArrowRight
+                                | Key::ArrowUp
+                                | Key::ArrowDown
+                                | Key::Home
+                                | Key::End
+                                | Key::PageUp
+                                | Key::PageDown
+                        );
+                        track(nav);
+                    },
+                    onmouseup: move |_| track(true),
                     autofocus: true,
                     placeholder: "{placeholder}",
                     value: "{text}",
@@ -395,6 +783,51 @@ pub fn Composer(
                     oninput: on_input,
                     onkeydown: move |e| {
                         let key = e.key();
+                        let m = e.modifiers();
+                        // Ctrl+B / Ctrl+I / Ctrl+U: định dạng chữ.
+                        if (m.ctrl() || m.meta())
+                            && !m.alt()
+                            && let Key::Character(c) = &key
+                        {
+                            let kind = match c.to_lowercase().as_str() {
+                                "b" => Some(StyleKind::Bold),
+                                "i" => Some(StyleKind::Italic),
+                                "u" => Some(StyleKind::Underline),
+                                _ => None,
+                            };
+                            if let Some(k) = kind {
+                                e.prevent_default();
+                                format(k);
+                                return;
+                            }
+                        }
+                        if quick_open {
+                            match key {
+                                Key::ArrowDown => {
+                                    e.prevent_default();
+                                    qsel.set((qactive + 1) % n_quick);
+                                    return;
+                                }
+                                Key::ArrowUp => {
+                                    e.prevent_default();
+                                    qsel.set((qactive + n_quick - 1) % n_quick);
+                                    return;
+                                }
+                                Key::Enter | Key::Tab if !e.is_composing() => {
+                                    e.prevent_default();
+                                    if let Some(q) = quick_for_keys.get(qactive).cloned() {
+                                        insert_quick(q);
+                                    }
+                                    return;
+                                }
+                                Key::Escape => {
+                                    quick_closed.set(true);
+                                    quick_forced.set(false);
+                                    return;
+                                }
+                                _ => {}
+                            }
+                        }
                         if popup_open {
                             match key {
                                 Key::ArrowDown => {
@@ -421,7 +854,6 @@ pub fn Composer(
                                 _ => {}
                             }
                         }
-                        let m = e.modifiers();
                         let send_now = key == Key::Enter && !e.is_composing()
                             && if enter_to_send { !m.shift() } else { m.ctrl() || m.meta() };
                         if send_now {
@@ -431,6 +863,7 @@ pub fn Composer(
                             reply.set(None);
                         }
                     },
+                }
                 }
                 if empty {
                     button {

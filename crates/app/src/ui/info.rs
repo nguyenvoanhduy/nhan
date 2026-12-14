@@ -2,17 +2,20 @@
 //! Ảnh/file/link lấy từ các tin gần nhất trên máy; mỗi mục có "Xem tất cả" để mở rộng.
 //! Nhóm: đổi tên (sửa tại chỗ) / đổi ảnh (theo quyền), bảng tin, thành viên (vai trò, thao tác
 //! theo quyền — `group.rs`), "Quản lý nhóm" cho trưởng/phó nhóm, rời nhóm, giải tán (trưởng nhóm).
+//! "Tắt thông báo" chọn thời hạn (1 giờ / 4 giờ / đến 8 giờ sáng / đến khi mở lại); "Nhắc hẹn".
 
 use dioxus::prelude::*;
 use shared::model::{Content, GroupRole, Message, ThreadKind};
 
 use super::avatar::Avatar;
 use super::chat::ExtLink;
-use super::format::{domain, file_ext, file_size, list_time};
+use super::conv_list::MUTE_OPTIONS;
+use super::format::{domain, file_ext, file_size, is_muted, list_time, mute_label};
 use super::group::{DisperseGroup, GroupAvatar, GroupBoard, GroupManage, GroupMembers, Perms};
 use super::lightbox::Gallery;
 use super::media::media_src;
 use super::people::ConfirmDialog;
+use super::reminders::ReminderSection;
 use super::state::{use_backend, use_convs, use_ui};
 use crate::icons::{I, Icon};
 
@@ -78,7 +81,9 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
         .map(|c| c.title.clone())
         .unwrap_or_else(|| id.clone());
     let pinned = conv.as_ref().is_some_and(|c| c.pinned);
-    let muted = conv.as_ref().is_some_and(|c| c.muted);
+    let muted = conv.as_ref().is_some_and(is_muted);
+    let mute_left = conv.as_ref().filter(|c| is_muted(c)).map(mute_label);
+    let mut mute_menu = use_signal(|| false);
 
     // Đọc lại khi danh sách hội thoại đổi (tin mới, thu hồi...).
     let _ = (ui.conv_rev)();
@@ -159,9 +164,25 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
     let toggle_mute = {
         let (backend, id) = (backend.clone(), id.clone());
         move |_: MouseEvent| {
+            if !muted {
+                mute_menu.toggle();
+                return;
+            }
             let (backend, id) = (backend.clone(), id.clone());
             spawn(async move {
-                if let Err(e) = backend.set_muted(&id, kind, !muted).await {
+                if let Err(e) = backend.set_muted(&id, kind, false).await {
+                    ui.toast(e);
+                }
+            });
+        }
+    };
+    let mute_for = {
+        let (backend, id) = (backend.clone(), id.clone());
+        move |d: shared::model::MuteFor| {
+            mute_menu.set(false);
+            let (backend, id) = (backend.clone(), id.clone());
+            spawn(async move {
+                if let Err(e) = backend.mute_for(&id, kind, d).await {
                     ui.toast(e);
                 }
             });
@@ -228,15 +249,40 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
                         }
                         if pinned { "Bỏ ghim" } else { "Ghim hội thoại" }
                     }
-                    button {
-                        class: "flex w-20 flex-col items-center gap-1.5 text-center text-[12px] text-gray-700",
-                        title: if muted { "Bật thông báo" } else { "Tắt thông báo" },
-                        onclick: toggle_mute,
-                        span {
-                            class: if muted { "flex h-9 w-9 items-center justify-center rounded-full bg-primary-soft text-primary" } else { "flex h-9 w-9 items-center justify-center rounded-full bg-gray-100 text-gray-700 hover:bg-gray-200" },
-                            Icon { name: if muted { I::BellOff } else { I::Bell }, size: 18 }
+                    div { class: "relative",
+                        button {
+                            class: "flex w-20 flex-col items-center gap-1.5 text-center text-[12px] text-gray-700",
+                            title: if let Some(l) = &mute_left { "Đang tắt thông báo: {l}" } else { "Tắt thông báo" },
+                            "data-testid": "info-mute",
+                            onclick: toggle_mute,
+                            span {
+                                class: if muted { "flex h-9 w-9 items-center justify-center rounded-full bg-primary-soft text-primary" } else { "flex h-9 w-9 items-center justify-center rounded-full bg-gray-100 text-gray-700 hover:bg-gray-200" },
+                                Icon { name: if muted { I::BellOff } else { I::Bell }, size: 18 }
+                            }
+                            if muted { "Bật thông báo" } else { "Tắt thông báo" }
+                            if let Some(l) = &mute_left {
+                                span { class: "-mt-1 text-[11px] leading-tight text-gray-500", "{l}" }
+                            }
                         }
-                        if muted { "Bật thông báo" } else { "Tắt thông báo" }
+                        if mute_menu() {
+                            div { class: "fixed inset-0 z-30", onclick: move |_| mute_menu.set(false) }
+                            div { class: "absolute top-full left-1/2 z-40 mt-1 w-56 -translate-x-1/2 rounded-lg border border-line bg-surface py-1 shadow-xl", role: "menu",
+                                for (d, label) in MUTE_OPTIONS {
+                                    {
+                                        let mut mute_for = mute_for.clone();
+                                        rsx! {
+                                            button {
+                                                key: "{label}",
+                                                class: "flex w-full items-center px-3 py-2 text-left text-[14px] text-gray-800 hover:bg-gray-100",
+                                                role: "menuitem",
+                                                onclick: move |_| mute_for(d),
+                                                "{label}"
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -247,6 +293,7 @@ pub fn InfoPanel(id: String, kind: ThreadKind) -> Element {
                     GroupManage { key: "{g.id}", group: g }
                 }
             }
+            ReminderSection { key: "{id}", id: id.clone(), kind }
             div { class: section,
                 SectionHead { title: "Ảnh/Video", count: n_media, limit: MEDIA_COLLAPSED, expanded: all_media }
                 if media_shown.is_empty() {

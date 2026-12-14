@@ -6,10 +6,12 @@ mod attach;
 mod bubble;
 mod composer;
 mod content;
+mod format_bar;
 mod mention;
 mod pinned;
 mod search;
 mod sticker;
+pub mod styles;
 mod video;
 mod voice;
 
@@ -92,6 +94,14 @@ fn reload(backend: &SharedBackend, thread: &str, msgs: &mut Signal<Vec<Message>>
         upsert(&mut list, m);
     }
     msgs.set(list);
+}
+
+/// Tin tự huỷ đã hết hạn (ẩn khỏi khung chat).
+pub fn expired(m: &Message, now: shared::Timestamp) -> bool {
+    m.ttl_ms.is_some_and(|ttl| {
+        let ttl = i64::try_from(ttl).unwrap_or(i64::MAX);
+        (now - m.sent_at).whole_milliseconds() >= i128::from(ttl)
+    })
 }
 
 /// Tin mới nhất của người khác (đã gửi xong, chưa thu hồi) — mốc "đã xem".
@@ -259,6 +269,17 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
         }
     });
 
+    // Tin tự huỷ: đếm nhịp mỗi giây khi có tin tự huỷ đang hiện → ẩn tin hết hạn.
+    let mut ttl_tick = use_signal(|| 0u64);
+    use_future(move || async move {
+        loop {
+            sleep(1000).await;
+            if msgs.peek().iter().any(|m| m.ttl_ms.is_some()) {
+                *ttl_tick.write() += 1;
+            }
+        }
+    });
+
     let mut load_older = {
         let (backend, id) = (backend.clone(), id.clone());
         move || {
@@ -309,6 +330,14 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
         .unwrap_or_else(|| id.clone());
     let avatar = conv.as_ref().and_then(|c| c.avatar_url.clone());
     let pinned = conv.as_ref().is_some_and(|c| c.pinned);
+    let auto_delete = conv
+        .as_ref()
+        .and_then(|c| c.flags.auto_delete_ms)
+        .map(crate::ui::format::auto_delete_label);
+    let muted_note = conv
+        .as_ref()
+        .filter(|c| crate::ui::format::is_muted(c))
+        .map(crate::ui::format::mute_label);
     let typing = (ui.typing)().get(&id).cloned();
     let subtitle = if let Some(t) = &typing {
         format!("{} đang soạn tin…", t.name)
@@ -321,7 +350,14 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
         String::new()
     };
 
-    let list = msgs.read();
+    let _ = ttl_tick();
+    let now_ts = crate::util::now();
+    let list: Vec<Message> = msgs
+        .read()
+        .iter()
+        .filter(|m| !expired(m, now_ts))
+        .cloned()
+        .collect();
     let last_is_own = list.last().is_some_and(|m| m.is_self);
     let items = rows_of(&list);
     drop(list);
@@ -433,13 +469,34 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                 Avatar { name: title.clone(), url: avatar, group }
                 div { class: "min-w-0 flex-1",
                     div { class: "truncate text-[17px] font-semibold", "{title}" }
-                    if !subtitle.is_empty() {
-                        div {
-                            class: if typing.is_some() { "truncate text-[13px] italic text-primary" } else { "flex items-center gap-1 text-[13px] text-gray-500" },
-                            if typing.is_none() && group {
-                                Icon { name: I::Users, size: 14 }
+                    if !subtitle.is_empty() || auto_delete.is_some() || muted_note.is_some() {
+                        div { class: "flex min-w-0 items-center gap-2",
+                            if !subtitle.is_empty() {
+                                div {
+                                    class: if typing.is_some() { "truncate text-[13px] italic text-primary" } else { "flex items-center gap-1 text-[13px] text-gray-500" },
+                                    if typing.is_none() && group {
+                                        Icon { name: I::Users, size: 14 }
+                                    }
+                                    "{subtitle}"
+                                }
                             }
-                            "{subtitle}"
+                            if let Some(label) = auto_delete.clone() {
+                                span {
+                                    class: "flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-px text-[12px] font-medium text-amber-800",
+                                    title: "Tin nhắn trong hội thoại này tự xoá {label}",
+                                    "data-testid": "auto-delete-chip",
+                                    Icon { name: I::Hourglass, size: 12 }
+                                    "Tự xoá {label}"
+                                }
+                            }
+                            if let Some(label) = muted_note.clone() {
+                                span {
+                                    class: "flex shrink-0 items-center gap-1 text-[12px] text-gray-500",
+                                    title: "Đã tắt thông báo",
+                                    Icon { name: I::BellOff, size: 12 }
+                                    "{label}"
+                                }
+                            }
                         }
                     }
                 }
@@ -570,20 +627,36 @@ fn has_caption(m: &Message) -> bool {
     matches!(&m.content, Content::Image { caption: Some(c), .. } if !c.trim().is_empty())
 }
 
-/// Gom danh sách tin thành các dòng hiển thị: một tin, hoặc một album — các ảnh liền nhau của
-/// cùng người gửi, cách nhau ≤ 1 phút, cùng ngày, tối đa một chú thích. (Hợp đồng không có
-/// `groupLayoutId` của Zalo nên nhận biết album theo cách này.)
+fn layout_id(m: &Message) -> Option<&str> {
+    match &m.content {
+        Content::Image {
+            group_layout_id: Some(g),
+            ..
+        } if !g.is_empty() => Some(g.as_str()),
+        _ => None,
+    }
+}
+
+/// Gom danh sách tin thành các dòng hiển thị: một tin, hoặc một album. Ảnh có `groupLayoutId`
+/// (Zalo) gom đúng theo id đó; ảnh không có id thì đoán: các ảnh liền nhau của cùng người gửi,
+/// cách nhau ≤ 1 phút, cùng ngày, tối đa một chú thích.
 fn rows_of(list: &[Message]) -> Vec<Vec<Message>> {
     let mut out: Vec<Vec<Message>> = Vec::new();
     for m in list {
         if let Some(cur) = out.last_mut() {
             let prev = &cur[cur.len() - 1];
-            let joins = album_photo(prev)
-                && album_photo(m)
-                && prev.sender_id == m.sender_id
-                && (m.sent_at - prev.sent_at).whole_seconds().abs() <= ALBUM_GAP_SECS
-                && same_local_day(prev.sent_at, m.sent_at)
-                && !(has_caption(m) && cur.iter().any(has_caption));
+            let same_photo_sender =
+                album_photo(prev) && album_photo(m) && prev.sender_id == m.sender_id;
+            let joins = match (layout_id(prev), layout_id(m)) {
+                (Some(a), Some(b)) => same_photo_sender && a == b,
+                (Some(_), None) | (None, Some(_)) => false,
+                (None, None) => {
+                    same_photo_sender
+                        && (m.sent_at - prev.sent_at).whole_seconds().abs() <= ALBUM_GAP_SECS
+                        && same_local_day(prev.sent_at, m.sent_at)
+                        && !(has_caption(m) && cur.iter().any(has_caption))
+                }
+            };
             if joins {
                 cur.push(m.clone());
                 continue;
@@ -677,6 +750,47 @@ mod tests {
                 .expect("mốc hợp lệ"),
             ..msg(id)
         }
+    }
+
+    #[test]
+    fn layout_id_splits_and_joins_albums() {
+        let with = |id: &str, secs: i64, layout: Option<&str>| {
+            let mut m = photo(id, "a", secs, None);
+            if let Content::Image {
+                group_layout_id, ..
+            } = &mut m.content
+            {
+                *group_layout_id = layout.map(Into::into);
+            }
+            m
+        };
+        let list = vec![
+            // Cùng giây nhưng khác album.
+            with("1", 0, Some("x")),
+            with("2", 0, Some("x")),
+            with("3", 0, Some("y")),
+            with("4", 0, Some("y")),
+            // Cùng album dù cách xa hơn 1 phút.
+            with("5", 300, Some("y")),
+            // Không có id → không ghép với ảnh có id.
+            with("6", 301, None),
+            with("7", 302, None),
+        ];
+        let rows: Vec<Vec<String>> = rows_of(&list)
+            .iter()
+            .map(|r| r.iter().map(|m| m.id.clone()).collect())
+            .collect();
+        assert_eq!(
+            rows,
+            vec![vec!["1", "2"], vec!["3", "4", "5"], vec!["6", "7"]]
+        );
+        let now = crate::util::now();
+        let mut m = msg("ttl");
+        m.sent_at = now - time::Duration::seconds(30);
+        m.ttl_ms = Some(10_000);
+        assert!(expired(&m, now));
+        m.ttl_ms = Some(60_000);
+        assert!(!expired(&m, now));
     }
 
     #[test]

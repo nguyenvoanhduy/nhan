@@ -1,11 +1,13 @@
-//! Trang Danh bạ (mở từ nav rail): cột trái chọn mục — bạn bè A–Z, nhóm, lời mời kết bạn —
+//! Trang Danh bạ (mở từ nav rail): cột trái chọn mục — bạn bè A–Z, nhóm, lời mời kết bạn
+//! (đã nhận: đồng ý / từ chối; đã gửi: thu hồi), lời mời vào nhóm —
 //! và vùng nội dung bên phải. Bấm một người / nhóm → về trang tin nhắn với hội thoại đó.
 
 use dioxus::prelude::*;
-use shared::model::{FriendRequest, Group, ThreadKind, User};
+use shared::model::{FriendRequest, Group, GroupInvite, ThreadKind, User};
 
 use super::avatar::Avatar;
 use super::format::{index_letter, list_time, name_sort_key};
+use super::invites::GroupInvitesList;
 use super::people::{BTN_PRIMARY, BTN_SECONDARY, sort_people};
 use super::state::{Dialog, use_backend, use_ui};
 use crate::icons::{I, Icon};
@@ -16,6 +18,7 @@ enum Tab {
     Friends,
     Groups,
     Requests,
+    Invites,
 }
 
 impl Tab {
@@ -24,6 +27,7 @@ impl Tab {
             Tab::Friends => "Danh sách bạn bè",
             Tab::Groups => "Danh sách nhóm",
             Tab::Requests => "Lời mời kết bạn",
+            Tab::Invites => "Lời mời vào nhóm",
         }
     }
     fn icon(self) -> I {
@@ -31,6 +35,7 @@ impl Tab {
             Tab::Friends => I::Contacts,
             Tab::Groups => I::Users,
             Tab::Requests => I::UserPlus,
+            Tab::Invites => I::LogIn,
         }
     }
 }
@@ -43,14 +48,25 @@ pub fn ContactsPage() -> Element {
     let mut dialog = ui.dialog;
     // Đọc lại khi danh bạ / nhóm đổi.
     let _ = (ui.conv_rev)();
-    let hidden = (ui.hidden_requests)();
-    let requests: Vec<FriendRequest> = backend
-        .friend_requests()
-        .into_iter()
-        .filter(|r| !hidden.contains(&r.user.id))
-        .collect();
+    let requests: Vec<FriendRequest> = backend.friend_requests();
     let n_requests = requests.len();
     let current = tab();
+    // Lời mời vào nhóm: tải khi mở trang, tải lại sau khi trả lời / khi danh bạ đổi.
+    let mut invites_rev = use_signal(|| 0u64);
+    let invites = use_resource({
+        let backend = backend.clone();
+        move || {
+            let backend = backend.clone();
+            let _ = (ui.conv_rev)();
+            let _ = invites_rev();
+            async move { backend.group_invites().await }
+        }
+    });
+    let invites: Option<Result<Vec<GroupInvite>, String>> = invites.read().clone();
+    let n_invites = match &invites {
+        Some(Ok(v)) => v.len(),
+        _ => 0,
+    };
 
     rsx! {
         aside { class: "flex w-[344px] shrink-0 flex-col border-r border-line bg-surface",
@@ -70,7 +86,7 @@ pub fn ContactsPage() -> Element {
                 }
             }
             nav { class: "flex flex-col py-2",
-                for t in [Tab::Friends, Tab::Groups, Tab::Requests] {
+                for t in [Tab::Friends, Tab::Groups, Tab::Requests, Tab::Invites] {
                     button {
                         key: "{t:?}",
                         class: "flex h-12 items-center gap-3 px-4 text-left text-[15px]",
@@ -78,9 +94,14 @@ pub fn ContactsPage() -> Element {
                         onclick: move |_| tab.set(t),
                         Icon { name: t.icon(), size: 20 }
                         span { class: "flex-1", "{t.title()}" }
-                        if t == Tab::Requests && n_requests > 0 {
+                        if let Some(n) = match t {
+                            Tab::Requests if n_requests > 0 => Some(n_requests),
+                            Tab::Invites if n_invites > 0 => Some(n_invites),
+                            _ => None,
+                        }
+                        {
                             span { class: "min-w-[20px] rounded-full bg-[#fa3e3e] px-1.5 text-center text-[11.5px] font-semibold leading-5 text-white",
-                                "{n_requests}"
+                                "{n}"
                             }
                         }
                     }
@@ -97,6 +118,9 @@ pub fn ContactsPage() -> Element {
                     Tab::Friends => rsx! { FriendsList {} },
                     Tab::Groups => rsx! { GroupsList {} },
                     Tab::Requests => rsx! { RequestsList { requests } },
+                    Tab::Invites => rsx! {
+                        GroupInvitesList { invites, on_changed: move |_| invites_rev += 1 }
+                    },
                 }
             }
         }
@@ -275,6 +299,8 @@ fn GroupsList() -> Element {
 
 #[component]
 fn RequestsList(requests: Vec<FriendRequest>) -> Element {
+    let ui = use_ui();
+    let sent = (ui.sent_requests)();
     rsx! {
         div { class: "mb-3 text-[14px] font-semibold text-gray-800", "Lời mời đã nhận ({requests.len()})" }
         if requests.is_empty() {
@@ -288,6 +314,72 @@ fn RequestsList(requests: Vec<FriendRequest>) -> Element {
                 RequestCard { key: "{r.user.id}", req: r }
             }
         }
+        div { class: "mt-6 mb-3 text-[14px] font-semibold text-gray-800", "Lời mời đã gửi ({sent.len()})" }
+        if sent.is_empty() {
+            div { class: "rounded-lg bg-surface px-6 py-8 text-center text-[13px] text-gray-500 shadow-[0_1px_2px_rgba(0,0,0,0.06)]",
+                "Lời mời kết bạn bạn gửi trong phiên này sẽ hiện ở đây"
+            }
+        }
+        div { class: "grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3", "data-testid": "sent-requests",
+            for u in sent {
+                SentCard { key: "{u.id}", user: u }
+            }
+        }
+    }
+}
+
+/// Một lời mời kết bạn mình đã gửi: "Thu hồi".
+#[component]
+fn SentCard(user: User) -> Element {
+    let backend = use_backend();
+    let ui = use_ui();
+    let mut busy = use_signal(|| false);
+    let undo = {
+        let (backend, id) = (backend.clone(), user.id.clone());
+        move |_: MouseEvent| {
+            if *busy.peek() {
+                return;
+            }
+            busy.set(true);
+            let (backend, id) = (backend.clone(), id.clone());
+            spawn(async move {
+                let res = backend.undo_friend_request(&id).await;
+                if let Ok(mut b) = busy.try_write() {
+                    *b = false;
+                }
+                match res {
+                    Ok(()) => {
+                        let mut sent = ui.sent_requests;
+                        sent.write().retain(|u| u.id != id);
+                        ui.notice("Đã thu hồi lời mời kết bạn");
+                    }
+                    Err(e) => ui.toast(format!("Không thu hồi được lời mời: {e}")),
+                }
+            });
+        }
+    };
+    rsx! {
+        div { class: "flex items-center gap-3 rounded-lg bg-surface p-4 shadow-[0_1px_2px_rgba(0,0,0,0.06)]", "data-sent": "{user.id}",
+            button {
+                class: "rounded-full",
+                title: "Xem trang cá nhân",
+                onclick: {
+                    let id = user.id.clone();
+                    move |_| ui.open_profile(&id)
+                },
+                Avatar { name: user.display_name.clone(), url: user.avatar_url.clone(), size: 44 }
+            }
+            div { class: "min-w-0 flex-1",
+                div { class: "truncate text-[15px] font-semibold text-gray-900", "{user.display_name}" }
+                div { class: "text-[12.5px] text-gray-500", "Đang chờ đồng ý" }
+            }
+            button { class: BTN_SECONDARY, disabled: busy(), onclick: undo,
+                if busy() {
+                    Icon { name: I::Spinner, size: 16 }
+                }
+                "Thu hồi"
+            }
+        }
     }
 }
 
@@ -296,7 +388,6 @@ fn RequestCard(req: FriendRequest) -> Element {
     let backend = use_backend();
     let ui = use_ui();
     let mut busy = use_signal(|| false);
-    let mut hidden = ui.hidden_requests;
     let u = req.user.clone();
     let accept = {
         let (backend, id, name) = (backend.clone(), u.id.clone(), u.display_name.clone());
@@ -318,7 +409,26 @@ fn RequestCard(req: FriendRequest) -> Element {
             });
         }
     };
-    let id_skip = u.id.clone();
+    let reject = {
+        let (backend, id) = (backend.clone(), u.id.clone());
+        move |_: MouseEvent| {
+            if *busy.peek() {
+                return;
+            }
+            busy.set(true);
+            let (backend, id) = (backend.clone(), id.clone());
+            spawn(async move {
+                let res = backend.reject_friend_request(&id).await;
+                if let Ok(mut b) = busy.try_write() {
+                    *b = false;
+                }
+                match res {
+                    Ok(()) => ui.notice("Đã từ chối lời mời kết bạn"),
+                    Err(e) => ui.toast(format!("Không từ chối được lời mời: {e}")),
+                }
+            });
+        }
+    };
 
     rsx! {
         div { class: "flex flex-col rounded-lg bg-surface p-4 shadow-[0_1px_2px_rgba(0,0,0,0.06)]",
@@ -346,11 +456,8 @@ fn RequestCard(req: FriendRequest) -> Element {
                 button {
                     class: "{BTN_SECONDARY} flex-1",
                     disabled: busy(),
-                    title: "Ẩn lời mời này trên máy (người gửi không được báo)",
-                    onclick: move |_| {
-                        hidden.write().insert(id_skip.clone());
-                    },
-                    "Bỏ qua"
+                    onclick: reject,
+                    "Từ chối"
                 }
                 button { class: "{BTN_PRIMARY} flex-1", disabled: busy(), onclick: accept,
                     if busy() {

@@ -32,9 +32,15 @@
 //! Phase 6.6 (`rich.rs`): album ảnh + chú thích (chú thích ở ảnh đầu), tin video, tin nhắn thoại
 //! (cùng cách "tải lên" như trên), thêm phương án bình chọn. Dữ liệu mẫu có album 2/3/6 ảnh
 //! (Dự án Rust, Gia đình, Lê Thu Hà), tin thoại phát được (`data:` WAV, Dự án Rust), video.
+//!
+//! Phase 6.7 (`convtools.rs`): kiểu chữ / mức độ / tự huỷ, cờ hội thoại (lưu trữ, ẩn — mã PIN
+//! `1234`, chưa đọc, tự xoá, tắt thông báo có hạn), tin nhắn nhanh (`/chao`, `/diachi`, `/camon`),
+//! xem trước link (mọi URL http(s), trừ URL chứa `khongco`), lời mời vào nhóm, vào nhóm bằng
+//! link (`zalo.me/g/mockdocsach`, `zalo.me/g/mockduyet` cần duyệt), nhắc hẹn.
 
 #![cfg_attr(feature = "desktop", allow(dead_code))]
 
+mod convtools;
 mod data;
 mod extra;
 mod qr;
@@ -50,9 +56,11 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::document;
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use shared::model::{
-    BoardItem, Content, Conversation, FoundUser, FriendRequest, Gender, Group, GroupRole,
-    GroupSettings, Label, Mention, Message, NewPoll, OutgoingFile, PollDetail, QuotePreview,
-    Reaction, SendStatus, Settings, StickerInfo, Theme, ThreadKind, User, UserProfile,
+    BoardItem, Content, Conversation, FoundUser, FriendRequest, Gender, Group, GroupInvite,
+    GroupLinkInfo, GroupRole, GroupSettings, Label, LinkPreview, Mention, Message, MuteFor,
+    NewPoll, NewReminder, OutgoingFile, PollDetail, QuickMessage, QuotePreview, Reaction,
+    ReminderItem, SendOptions, SendStatus, Settings, StickerInfo, Theme, ThreadKind, User,
+    UserProfile,
 };
 
 use self::data::{ME, ME_NAME, ProfileExtra, Thread};
@@ -107,6 +115,8 @@ struct Inner {
     cached_media: RefCell<HashSet<String>>,
     /// Tên tệp đã "lưu về máy" (để thêm hậu tố khi trùng).
     saved_names: RefCell<Vec<String>>,
+    // ---- Phase 6.7
+    p67: RefCell<convtools::State>,
 }
 
 impl Default for MockBackend {
@@ -117,7 +127,8 @@ impl Default for MockBackend {
 
 impl MockBackend {
     pub fn new() -> Self {
-        let seed = data::seed(now());
+        let mut seed = data::seed(now());
+        convtools::seed_extras(&mut seed.threads, now());
         let extras = data::profile_extras();
         let aliased: Vec<String> = extras
             .iter()
@@ -154,6 +165,7 @@ impl MockBackend {
             labels: RefCell::new(data::labels()),
             cached_media: RefCell::new(HashSet::new()),
             saved_names: RefCell::new(Vec::new()),
+            p67: RefCell::new(convtools::state(now())),
         });
         // Tên gợi nhớ có sẵn → đổi tên hiển thị khắp nơi.
         for id in aliased {
@@ -670,8 +682,9 @@ impl Backend for MockBackend {
             let changed = {
                 let mut threads = self.inner.threads.borrow_mut();
                 match threads.iter_mut().find(|t| t.conv.id == id) {
-                    Some(t) if t.conv.unread_count > 0 => {
+                    Some(t) if t.conv.unread_count > 0 || t.conv.flags.marked_unread => {
                         t.conv.unread_count = 0;
+                        t.conv.flags.marked_unread = false;
                         true
                     }
                     _ => false,
@@ -834,6 +847,9 @@ impl Backend for MockBackend {
                     .find(|t| t.conv.id == thread_id)
                     .ok_or_else(|| "Hội thoại không tồn tại".to_string())?;
                 t.conv.muted = muted;
+                if !muted {
+                    t.conv.flags.muted_until = None;
+                }
             }
             inner.emit(AppEvent::ConversationsChanged);
             Ok(())
@@ -847,8 +863,9 @@ impl Backend for MockBackend {
             let changed = {
                 let mut threads = inner.threads.borrow_mut();
                 match threads.iter_mut().find(|t| t.conv.id == thread_id) {
-                    Some(t) if t.conv.unread_count > 0 => {
+                    Some(t) if t.conv.unread_count > 0 || t.conv.flags.marked_unread => {
                         t.conv.unread_count = 0;
+                        t.conv.flags.marked_unread = false;
                         true
                     }
                     _ => false,
@@ -1597,6 +1614,218 @@ impl Backend for MockBackend {
             self.inner
                 .clone()
                 .set_conversation_label(thread_id.to_string(), label_id),
+        )
+    }
+
+    // ------------------------------------------------------------ Phase 6.7 (xem `convtools.rs`)
+
+    fn send_message_with(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        text: &str,
+        quote: Option<Message>,
+        mentions: Vec<Mention>,
+        opts: SendOptions,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let mentions = if kind == ThreadKind::Group {
+            mentions
+        } else {
+            Vec::new()
+        };
+        Box::pin(self.inner.clone().send_with(
+            thread_id.to_string(),
+            kind,
+            text.to_string(),
+            quote.as_ref().map(data::quote_of),
+            mentions,
+            opts,
+        ))
+    }
+
+    fn delete_conversation(&self, thread_id: &str, _kind: ThreadKind) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .delete_conversation(thread_id.to_string()),
+        )
+    }
+
+    fn set_marked_unread(
+        &self,
+        thread_id: &str,
+        _kind: ThreadKind,
+        marked: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .set_marked_unread(thread_id.to_string(), marked),
+        )
+    }
+
+    fn set_archived(
+        &self,
+        thread_id: &str,
+        _kind: ThreadKind,
+        archived: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .set_archived(thread_id.to_string(), archived),
+        )
+    }
+
+    fn set_hidden(
+        &self,
+        thread_id: &str,
+        _kind: ThreadKind,
+        hidden: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().set_hidden(thread_id.to_string(), hidden))
+    }
+
+    fn hidden_pin_set(&self) -> bool {
+        self.inner.hidden_pin_set()
+    }
+
+    fn set_hidden_pin(&self, pin: &str) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().set_hidden_pin(pin.to_string()))
+    }
+
+    fn reset_hidden_pin(&self) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().reset_hidden_pin())
+    }
+
+    fn verify_hidden_pin(&self, pin: &str) -> bool {
+        self.inner.verify_hidden_pin(pin)
+    }
+
+    fn set_auto_delete(
+        &self,
+        thread_id: &str,
+        _kind: ThreadKind,
+        ttl_ms: Option<u64>,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .set_auto_delete(thread_id.to_string(), ttl_ms),
+        )
+    }
+
+    fn mute_for(
+        &self,
+        thread_id: &str,
+        _kind: ThreadKind,
+        duration: MuteFor,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().mute_for(thread_id.to_string(), duration))
+    }
+
+    fn quick_messages(&self) -> Vec<QuickMessage> {
+        self.inner.quick_messages()
+    }
+
+    fn save_quick_message(
+        &self,
+        id: Option<i64>,
+        keyword: &str,
+        text: &str,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .save_quick_message(id, keyword.to_string(), text.to_string()),
+        )
+    }
+
+    fn remove_quick_message(&self, id: i64) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().remove_quick_message(id))
+    }
+
+    fn link_preview(&self, url: &str) -> BoxFut<'_, BResult<Option<LinkPreview>>> {
+        Box::pin(self.inner.clone().link_preview(url.to_string()))
+    }
+
+    fn send_link(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        url: &str,
+        text: Option<String>,
+    ) -> BoxFut<'_, BResult<Message>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .send_link(thread_id.to_string(), kind, url.to_string(), text),
+        )
+    }
+
+    fn group_invites(&self) -> BoxFut<'_, BResult<Vec<GroupInvite>>> {
+        Box::pin(self.inner.clone().group_invites())
+    }
+
+    fn respond_group_invite(&self, group_id: &str, accept: bool) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .respond_group_invite(group_id.to_string(), accept),
+        )
+    }
+
+    fn group_link_info(&self, link: &str) -> BoxFut<'_, BResult<GroupLinkInfo>> {
+        Box::pin(self.inner.clone().group_link_info(link.to_string()))
+    }
+
+    fn join_group_link(&self, link: &str) -> BoxFut<'_, BResult<bool>> {
+        Box::pin(self.inner.clone().join_group_link(link.to_string()))
+    }
+
+    fn reject_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .reject_friend_request(user_id.to_string()),
+        )
+    }
+
+    fn undo_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        Box::pin(self.inner.clone().undo_friend_request(user_id.to_string()))
+    }
+
+    fn reminders(
+        &self,
+        thread_id: &str,
+        _kind: ThreadKind,
+    ) -> BoxFut<'_, BResult<Vec<ReminderItem>>> {
+        Box::pin(self.inner.clone().reminders(thread_id.to_string()))
+    }
+
+    fn create_reminder(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        reminder: NewReminder,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .create_reminder(thread_id.to_string(), kind, reminder),
+        )
+    }
+
+    fn remove_reminder(
+        &self,
+        thread_id: &str,
+        _kind: ThreadKind,
+        reminder_id: &str,
+    ) -> BoxFut<'_, BResult<()>> {
+        Box::pin(
+            self.inner
+                .clone()
+                .remove_reminder(thread_id.to_string(), reminder_id.to_string()),
         )
     }
 }

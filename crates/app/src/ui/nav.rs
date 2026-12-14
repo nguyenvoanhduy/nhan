@@ -23,12 +23,7 @@ pub fn NavRail() -> Element {
 
     // Lời mời kết bạn chưa xử lý (đọc lại khi danh bạ đổi).
     let _ = (ui.conv_rev)();
-    let hidden = (ui.hidden_requests)();
-    let requests = backend
-        .friend_requests()
-        .iter()
-        .filter(|r| !hidden.contains(&r.user.id))
-        .count();
+    let requests = backend.friend_requests().len();
     let current = view();
     let item = "relative flex h-12 w-12 items-center justify-center rounded-lg text-white/90 transition hover:bg-white/15";
     let active = |v: View| {

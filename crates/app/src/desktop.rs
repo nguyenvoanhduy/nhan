@@ -129,7 +129,7 @@ fn shorten(s: &str, max: usize) -> String {
 }
 
 /// Gọi cho mỗi `AppEvent::MessageUpserted`: hiện thông báo hệ thống nếu là tin mới của người khác,
-/// hội thoại không tắt thông báo, và người dùng không đang xem đúng hội thoại đó. Theo Cài đặt ›
+/// hội thoại không tắt thông báo (hay đang ẩn), và người dùng không đang xem đúng hội thoại đó. Theo Cài đặt ›
 /// Thông báo: tắt hẳn, ẩn nội dung (chỉ "Bạn có tin nhắn mới"), có/không âm thanh.
 pub fn notify_incoming(backend: &SharedBackend, ui: Ui, m: &Message) {
     if m.is_self || m.recalled || m.status != SendStatus::Sent {
@@ -156,7 +156,10 @@ pub fn notify_incoming(backend: &SharedBackend, ui: Ui, m: &Message) {
         .conversations()
         .ok()
         .and_then(|cs| cs.into_iter().find(|c| c.id == m.thread_id));
-    if conv.as_ref().is_some_and(|c| c.muted) {
+    // Đang tắt thông báo (chưa hết hạn), hoặc trò chuyện ẩn chưa mở khoá → im lặng.
+    if conv.as_ref().is_some_and(|c| {
+        crate::ui::format::is_muted(c) || (c.flags.hidden && !*ui.hidden_unlocked.peek())
+    }) {
         return;
     }
     let now = now_ms();

@@ -226,6 +226,67 @@ pub fn file_size(bytes: u64) -> String {
     }
 }
 
+/// Đang tắt thông báo thật sự (tắt có hạn mà đã hết hạn → coi như đang bật).
+pub fn is_muted(c: &Conversation) -> bool {
+    c.muted && c.flags.muted_until.is_none_or(|t| t > now())
+}
+
+/// Thời gian còn lại của "tắt thông báo": "Còn 3 giờ 20 phút", "Đến 08:00 sáng mai",
+/// "Đến khi mở lại".
+pub fn mute_label(c: &Conversation) -> String {
+    let Some(until) = c.flags.muted_until else {
+        return "Đến khi mở lại".into();
+    };
+    let mins = (until - now()).whole_minutes().max(0);
+    let t = local(until);
+    if mins >= 6 * 60 {
+        let day = if t.date() == local(now()).date() {
+            "hôm nay"
+        } else {
+            "mai"
+        };
+        let part = if t.hour() < 12 { "sáng" } else { "chiều" };
+        return format!("Đến {} {part} {day}", clock(until));
+    }
+    match (mins / 60, mins % 60) {
+        (0, 0) => "Còn chưa tới 1 phút".into(),
+        (0, m) => format!("Còn {m} phút"),
+        (h, 0) => format!("Còn {h} giờ"),
+        (h, m) => format!("Còn {h} giờ {m} phút"),
+    }
+}
+
+/// "sau 1 ngày" / "sau 7 ngày" cho tin tự xoá của hội thoại.
+pub fn auto_delete_label(ms: u64) -> String {
+    format!("sau {}", span_label(ms))
+}
+
+/// Khoảng thời gian gọn: "10 giây", "1 phút", "1 giờ", "7 ngày".
+pub fn span_label(ms: u64) -> String {
+    let s = ms / 1000;
+    match s {
+        0..60 => format!("{} giây", s.max(1)),
+        60..3600 => format!("{} phút", s / 60),
+        3600..86_400 => format!("{} giờ", s / 3600),
+        _ => format!("{} ngày", s / 86_400),
+    }
+}
+
+/// Thời gian còn lại của tin tự huỷ: "45 giây", "12 phút", "3 giờ", "1 ngày".
+pub fn ttl_left(m: &Message) -> Option<String> {
+    let ttl = m.ttl_ms?;
+    let elapsed = (now() - m.sent_at).whole_milliseconds().max(0) as u64;
+    let left = ttl.saturating_sub(elapsed);
+    // Làm tròn lên để "còn 1 phút" không thành "còn 59 giây" ngay khi vừa gửi.
+    let up = |unit: u64| left.div_ceil(unit) * unit;
+    Some(match left / 1000 {
+        0..60 => span_label(up(1000)),
+        60..3600 => span_label(up(60_000)),
+        3600..86_400 => span_label(up(3_600_000)),
+        _ => span_label(up(86_400_000)),
+    })
+}
+
 /// "m:ss".
 pub fn duration(ms: u64) -> String {
     let s = ms / 1000;

@@ -1,15 +1,17 @@
-//! Trang Cài đặt (bánh răng ở nav rail): giao diện sáng/tối, thông báo, phím gửi tin, dữ liệu trên
-//! máy, tài khoản, giới thiệu. Mọi thay đổi lưu ngay qua `Backend::save_settings`.
+//! Trang Cài đặt (bánh răng ở nav rail): giao diện sáng/tối, thông báo, phím gửi tin, tin nhắn
+//! nhanh, trò chuyện ẩn (mã PIN), dữ liệu trên máy, tài khoản, giới thiệu. Mọi thay đổi lưu ngay
+//! qua `Backend::save_settings`.
 
 use dioxus::prelude::*;
-use shared::model::{Settings, Theme};
+use shared::model::{QuickMessage, Settings, Theme};
 
 use super::avatar::{Avatar, Logo};
 use super::chat::ExtLink;
 use super::format::file_size;
+use super::hidden::{PinDialog, PinMode};
 use super::nav::LogoutDialog;
-use super::people::{BTN_DANGER, BTN_SECONDARY};
-use super::state::{use_backend, use_ui};
+use super::people::{BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, ConfirmDialog};
+use super::state::{use_backend, use_convs, use_ui};
 use crate::icons::{I, Icon};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -21,15 +23,19 @@ enum Section {
     Theme,
     Notify,
     Compose,
+    Quick,
+    Hidden,
     Data,
     Account,
     About,
 }
 
-const SECTIONS: [(Section, &str, I); 6] = [
+const SECTIONS: [(Section, &str, I); 8] = [
     (Section::Theme, "Giao diện", I::Sun),
     (Section::Notify, "Thông báo", I::Bell),
     (Section::Compose, "Soạn tin", I::Keyboard),
+    (Section::Quick, "Tin nhắn nhanh", I::Zap),
+    (Section::Hidden, "Trò chuyện ẩn", I::EyeOff),
     (Section::Data, "Dữ liệu", I::HardDrive),
     (Section::Account, "Tài khoản", I::Contacts),
     (Section::About, "Giới thiệu", I::Info),
@@ -72,6 +78,8 @@ pub fn SettingsPage() -> Element {
                 ThemeSection {}
                 NotifySection {}
                 ComposeSection {}
+                QuickSection {}
+                HiddenSection {}
                 DataSection {}
                 AccountSection {}
                 AboutSection {}
@@ -453,5 +461,409 @@ fn AboutSection() -> Element {
                 }
             }
         }
+    }
+}
+
+/// Từ khoá tin nhắn nhanh tối đa (ký tự).
+const KEYWORD_MAX: usize = 20;
+/// Nội dung tin nhắn nhanh tối đa (ký tự).
+const QUICK_TEXT_MAX: usize = 1000;
+
+/// Chuẩn hoá từ khoá: bỏ "/" đầu, khoảng trắng; chữ thường.
+fn clean_keyword(s: &str) -> String {
+    s.trim()
+        .trim_start_matches('/')
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// Lỗi của bản nháp tin nhắn nhanh (nếu có).
+fn quick_problem(
+    all: &[QuickMessage],
+    id: Option<i64>,
+    keyword: &str,
+    text: &str,
+) -> Option<&'static str> {
+    if keyword.is_empty() {
+        Some("Nhập từ khoá")
+    } else if keyword.chars().count() > KEYWORD_MAX {
+        Some("Từ khoá tối đa 20 ký tự")
+    } else if text.trim().is_empty() {
+        Some("Nhập nội dung tin nhắn")
+    } else if all
+        .iter()
+        .any(|m| Some(m.id) != id && m.keyword.to_lowercase() == keyword)
+    {
+        Some("Từ khoá này đã có")
+    } else {
+        None
+    }
+}
+
+/// "Tin nhắn nhanh": gõ "/từ khoá" trong ô soạn tin để chèn nội dung đã lưu.
+#[component]
+fn QuickSection() -> Element {
+    let backend = use_backend();
+    let ui = use_ui();
+    let _ = (ui.quick_rev)();
+    let all = backend.quick_messages();
+    // `Some(None)` = đang thêm mới; `Some(Some(id))` = đang sửa.
+    let mut editing = use_signal(|| None::<Option<i64>>);
+    let mut confirm = use_signal(|| None::<QuickMessage>);
+    let mut busy = use_signal(|| false);
+    let remove = {
+        let backend = backend.clone();
+        move |m: QuickMessage| {
+            busy.set(true);
+            let backend = backend.clone();
+            spawn(async move {
+                let res = backend.remove_quick_message(m.id).await;
+                busy.set(false);
+                confirm.set(None);
+                match res {
+                    Ok(()) => {
+                        let mut rev = ui.quick_rev;
+                        rev += 1;
+                        ui.notice("Đã xoá tin nhắn nhanh");
+                    }
+                    Err(e) => ui.toast(format!("Không xoá được tin nhắn nhanh: {e}")),
+                }
+            });
+        }
+    };
+    let mut remove = remove;
+    let editing_now = editing();
+    rsx! {
+        Card { section: Section::Quick, title: "Tin nhắn nhanh", icon: I::Zap,
+            div { class: "py-3", "data-testid": "quick-settings",
+                div { class: "mb-2 text-[12.5px] leading-snug text-gray-500",
+                    "Gõ "
+                    kbd { class: "rounded border border-line bg-gray-50 px-1 font-sans text-[12px] font-semibold text-gray-600", "/" }
+                    " kèm từ khoá ở đầu ô soạn tin để chèn nhanh nội dung đã lưu."
+                }
+                if all.is_empty() && editing_now.is_none() {
+                    div { class: "rounded-lg border border-dashed border-line px-4 py-6 text-center text-[13px] text-gray-500",
+                        "Chưa có tin nhắn nhanh nào"
+                    }
+                }
+                div { class: "flex flex-col divide-y divide-line",
+                    for m in all.clone() {
+                        if editing_now == Some(Some(m.id)) {
+                            QuickEditor {
+                                key: "{m.id}",
+                                all: all.clone(),
+                                id: Some(m.id),
+                                keyword: m.keyword.clone(),
+                                text: m.text.clone(),
+                                on_done: move |_| editing.set(None),
+                            }
+                        } else {
+                            {
+                                let m2 = m.clone();
+                                rsx! {
+                                    div { key: "{m.id}", class: "group flex items-start gap-3 py-2.5", "data-quick": "{m.keyword}",
+                                        span { class: "mt-0.5 shrink-0 rounded bg-primary-soft px-1.5 py-0.5 font-mono text-[12.5px] font-semibold text-primary", "/{m.keyword}" }
+                                        div { class: "min-w-0 flex-1 whitespace-pre-wrap break-words text-[14px] leading-snug text-gray-800 line-clamp-3", "{m.text}" }
+                                        button {
+                                            class: "rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-primary",
+                                            title: "Sửa",
+                                            onclick: move |_| editing.set(Some(Some(m.id))),
+                                            Icon { name: I::Pencil, size: 15 }
+                                        }
+                                        button {
+                                            class: "rounded-md p-1.5 text-gray-500 hover:bg-gray-100 hover:text-red-600",
+                                            title: "Xoá",
+                                            onclick: move |_| confirm.set(Some(m2.clone())),
+                                            Icon { name: I::Trash, size: 15 }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if editing_now == Some(None) {
+                    QuickEditor {
+                        all: all.clone(),
+                        id: None,
+                        keyword: String::new(),
+                        text: String::new(),
+                        on_done: move |_| editing.set(None),
+                    }
+                } else {
+                    div { class: "flex justify-end pt-2",
+                        button { class: BTN_SECONDARY, onclick: move |_| editing.set(Some(None)),
+                            Icon { name: I::Plus, size: 16 }
+                            "Thêm tin nhắn nhanh"
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(m) = confirm() {
+            ConfirmDialog {
+                title: "Xoá tin nhắn nhanh".to_string(),
+                message: format!("Xoá tin nhắn nhanh “/{}”?", m.keyword),
+                confirm_label: "Xoá".to_string(),
+                danger: true,
+                busy: busy(),
+                on_confirm: move |_| remove(m.clone()),
+                on_cancel: move |_| confirm.set(None),
+            }
+        }
+    }
+}
+
+/// Ô sửa / thêm một tin nhắn nhanh.
+#[component]
+fn QuickEditor(
+    all: Vec<QuickMessage>,
+    id: Option<i64>,
+    keyword: String,
+    text: String,
+    on_done: EventHandler<()>,
+) -> Element {
+    let backend = use_backend();
+    let ui = use_ui();
+    let mut kw = use_signal(|| keyword.clone());
+    let mut body = use_signal(|| text.clone());
+    let mut busy = use_signal(|| false);
+    let cleaned = clean_keyword(&kw());
+    let problem = quick_problem(&all, id, &cleaned, &body());
+    let save = move |_: MouseEvent| {
+        if *busy.peek() {
+            return;
+        }
+        let k = clean_keyword(&kw.peek());
+        let t = body.peek().trim().to_string();
+        busy.set(true);
+        let backend = backend.clone();
+        spawn(async move {
+            let res = backend.save_quick_message(id, &k, &t).await;
+            busy.set(false);
+            match res {
+                Ok(()) => {
+                    let mut rev = ui.quick_rev;
+                    rev += 1;
+                    ui.notice(if id.is_some() {
+                        "Đã lưu tin nhắn nhanh"
+                    } else {
+                        "Đã thêm tin nhắn nhanh"
+                    });
+                    on_done.call(());
+                }
+                Err(e) => ui.toast(format!("Không lưu được tin nhắn nhanh: {e}")),
+            }
+        });
+    };
+    let field = "w-full rounded-md border border-line bg-surface px-2.5 text-[14px] text-gray-900 outline-none focus:border-primary";
+    rsx! {
+        div { class: "my-2 flex flex-col gap-2 rounded-lg border border-primary/40 bg-primary-soft/30 p-3", "data-testid": "quick-editor",
+            div { class: "flex items-center gap-2",
+                span { class: "font-mono text-[15px] font-semibold text-primary", "/" }
+                input {
+                    class: "{field} h-9 max-w-[220px] font-mono",
+                    placeholder: "tukhoa",
+                    aria_label: "Từ khoá",
+                    maxlength: "{KEYWORD_MAX + 1}",
+                    autofocus: true,
+                    value: "{kw}",
+                    oninput: move |e| kw.set(e.value()),
+                }
+            }
+            textarea {
+                class: "{field} scroll-thin h-20 resize-none py-2 leading-5",
+                placeholder: "Nội dung sẽ chèn vào ô soạn tin",
+                aria_label: "Nội dung",
+                maxlength: "{QUICK_TEXT_MAX}",
+                value: "{body}",
+                oninput: move |e| body.set(e.value()),
+            }
+            div { class: "flex items-center justify-between gap-2",
+                span { class: "text-[12.5px] text-gray-500", {problem.unwrap_or_default()} }
+                div { class: "flex gap-2",
+                    button { class: BTN_SECONDARY, onclick: move |_| on_done.call(()), "Huỷ" }
+                    button { class: BTN_PRIMARY, disabled: problem.is_some() || busy(), onclick: save,
+                        if busy() {
+                            Icon { name: I::Spinner, size: 16 }
+                        }
+                        "Lưu"
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// "Trò chuyện ẩn": đặt / đổi / xoá mã PIN, xem hoặc khoá lại các trò chuyện ẩn.
+#[component]
+fn HiddenSection() -> Element {
+    let backend = use_backend();
+    let ui = use_ui();
+    let convs = use_convs();
+    let mut rev = use_signal(|| 0u32);
+    let _ = rev();
+    let mut pin = use_signal(|| None::<PinMode>);
+    let mut confirm = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut unlocked = ui.hidden_unlocked;
+    let has_pin = backend.hidden_pin_set();
+    let hidden: Vec<_> = convs
+        .read()
+        .iter()
+        .filter(|c| c.flags.hidden)
+        .cloned()
+        .collect();
+    let n = hidden.len();
+    let reset = {
+        let backend = backend.clone();
+        move |_| {
+            busy.set(true);
+            let backend = backend.clone();
+            spawn(async move {
+                let res = backend.reset_hidden_pin().await;
+                busy.set(false);
+                confirm.set(false);
+                match res {
+                    Ok(()) => {
+                        unlocked.set(false);
+                        ui.refresh_conversations();
+                        rev += 1;
+                        ui.notice("Đã xoá mã PIN — các trò chuyện ẩn đã hiện lại");
+                    }
+                    Err(e) => ui.toast(format!("Không xoá được mã PIN: {e}")),
+                }
+            });
+        }
+    };
+    let unhide = {
+        let backend = backend.clone();
+        move |(id, kind): (String, shared::model::ThreadKind)| {
+            let backend = backend.clone();
+            spawn(async move {
+                match backend.set_hidden(&id, kind, false).await {
+                    Ok(()) => {
+                        ui.refresh_conversations();
+                        ui.notice("Đã bỏ ẩn trò chuyện");
+                    }
+                    Err(e) => ui.toast(format!("Không bỏ ẩn được: {e}")),
+                }
+            });
+        }
+    };
+    rsx! {
+        Card { section: Section::Hidden, title: "Trò chuyện ẩn", icon: I::EyeOff,
+            div { class: "py-3", "data-testid": "hidden-settings",
+                div { class: "flex items-center gap-4",
+                    div { class: "min-w-0 flex-1",
+                        div { class: "text-[14px] text-gray-900",
+                            if has_pin { "Đã đặt mã PIN · {n} trò chuyện ẩn" } else { "Chưa đặt mã PIN" }
+                        }
+                        div { class: "mt-0.5 text-[12.5px] leading-snug text-gray-500",
+                            "Trò chuyện ẩn không hiện trong danh sách. Gõ đúng mã PIN vào ô tìm kiếm (hoặc bấm “Xem trò chuyện ẩn”) để mở lại trong phiên này."
+                        }
+                    }
+                    if has_pin {
+                        if unlocked() {
+                            button { class: BTN_SECONDARY, onclick: move |_| unlocked.set(false),
+                                Icon { name: I::Lock, size: 16 }
+                                "Khoá lại"
+                            }
+                        } else {
+                            button { class: BTN_PRIMARY, onclick: move |_| pin.set(Some(PinMode::Unlock)),
+                                Icon { name: I::Eye, size: 16 }
+                                "Xem trò chuyện ẩn"
+                            }
+                        }
+                    }
+                }
+                if has_pin && unlocked() && !hidden.is_empty() {
+                    div { class: "mt-3 flex flex-col divide-y divide-line rounded-lg border border-line",
+                        for c in hidden {
+                            {
+                                let unhide = unhide.clone();
+                                let key = (c.id.clone(), c.kind);
+                                rsx! {
+                                    div { key: "{c.id}", class: "flex items-center gap-3 px-3 py-2",
+                                        Avatar { name: c.title.clone(), url: c.avatar_url.clone(), size: 32, group: c.kind == shared::model::ThreadKind::Group }
+                                        span { class: "min-w-0 flex-1 truncate text-[14px] text-gray-900", "{c.title}" }
+                                        button {
+                                            class: "flex items-center gap-1 rounded-md px-2 py-1 text-[13px] font-medium text-primary hover:bg-primary-soft",
+                                            onclick: move |_| unhide(key.clone()),
+                                            Icon { name: I::Eye, size: 15 }
+                                            "Bỏ ẩn"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                div { class: "flex justify-end gap-2 pt-3",
+                    if has_pin {
+                        button { class: BTN_SECONDARY, onclick: move |_| confirm.set(true),
+                            Icon { name: I::Trash, size: 16 }
+                            "Xoá mã PIN"
+                        }
+                        button { class: BTN_SECONDARY, onclick: move |_| pin.set(Some(PinMode::Change)),
+                            Icon { name: I::Pencil, size: 16 }
+                            "Đổi mã PIN"
+                        }
+                    } else {
+                        button { class: BTN_PRIMARY, onclick: move |_| pin.set(Some(PinMode::Set { hide: None })),
+                            Icon { name: I::Lock, size: 16 }
+                            "Đặt mã PIN"
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(mode) = pin() {
+            PinDialog {
+                mode,
+                on_close: move |_| {
+                    pin.set(None);
+                    rev += 1;
+                },
+            }
+        }
+        if confirm() {
+            ConfirmDialog {
+                title: "Xoá mã PIN".to_string(),
+                message: "Xoá mã PIN trò chuyện ẩn? Mọi trò chuyện đang ẩn sẽ hiện lại trong danh sách.".to_string(),
+                confirm_label: "Xoá mã PIN".to_string(),
+                danger: true,
+                busy: busy(),
+                on_confirm: reset,
+                on_cancel: move |_| confirm.set(false),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod quick_tests {
+    use super::*;
+
+    #[test]
+    fn keyword_rules() {
+        assert_eq!(clean_keyword(" /Chao Ban "), "chaoban");
+        let all = vec![QuickMessage {
+            id: 1,
+            keyword: "chao".into(),
+            text: "Xin chào".into(),
+        }];
+        assert_eq!(
+            quick_problem(&all, None, "chao", "x"),
+            Some("Từ khoá này đã có")
+        );
+        assert_eq!(quick_problem(&all, Some(1), "chao", "x"), None);
+        assert_eq!(quick_problem(&all, None, "", "x"), Some("Nhập từ khoá"));
+        assert_eq!(
+            quick_problem(&all, None, "moi", "  "),
+            Some("Nhập nội dung tin nhắn")
+        );
     }
 }

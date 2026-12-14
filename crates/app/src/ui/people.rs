@@ -169,6 +169,7 @@ pub fn AddFriendDialog() -> Element {
                 match res {
                     Ok(()) => {
                         composing.set(false);
+                        super::profile::remember_sent(ui, &f.user);
                         lookup.set(Lookup::Found(FoundUser {
                             request_sent: true,
                             ..f

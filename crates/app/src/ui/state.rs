@@ -1,6 +1,6 @@
 //! Trạng thái giao diện dùng chung và vòng nghe sự kiện từ backend.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use std::future::Future;
 
@@ -8,7 +8,7 @@ use dioxus::core::{Runtime, current_scope_id};
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 use shared::event::{AppEvent, ConnectionState};
-use shared::model::{Conversation, Message, Settings, ThreadKind};
+use shared::model::{Conversation, Message, Settings, ThreadKind, User};
 
 use super::lightbox::Gallery;
 use crate::backend::SharedBackend;
@@ -41,6 +41,8 @@ pub enum Dialog {
     Profile(String),
     /// Tạo bình chọn trong nhóm (id nhóm).
     CreatePoll(String),
+    /// Vào nhóm bằng link mời (link điền sẵn, có thể rỗng).
+    JoinGroup(String),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -78,8 +80,12 @@ pub struct Ui {
     pub dialog: Signal<Option<Dialog>>,
     /// Cài đặt hiện tại (đọc từ backend lúc khởi động, lưu qua `save_settings`).
     pub settings: Signal<Settings>,
-    /// Lời mời kết bạn đã "Bỏ qua" (chỉ ẩn trên máy, theo id người gửi).
-    pub hidden_requests: Signal<HashSet<String>>,
+    /// Lời mời kết bạn mình đã gửi trong phiên này (mục "Đã gửi" ở Danh bạ; thu hồi được).
+    pub sent_requests: Signal<Vec<User>>,
+    /// Đã nhập đúng mã PIN: hiện các trò chuyện ẩn trong danh sách tới khi khoá lại / đăng xuất.
+    pub hidden_unlocked: Signal<bool>,
+    /// Tăng khi danh sách tin nhắn nhanh đổi (thêm / sửa / xoá ở Cài đặt).
+    pub quick_rev: Signal<u64>,
     /// Tăng mỗi khi có ảnh/video vừa vào cache (`AppEvent::MediaCached`) → vẽ lại bằng bản cục bộ.
     pub media_rev: Signal<u64>,
     /// Tăng khi thông tin / quyền / bảng tin của một nhóm đổi (`AppEvent::GroupChanged`).
@@ -130,7 +136,9 @@ impl Default for Ui {
             view: Signal::new(View::Chat),
             dialog: Signal::new(None),
             settings: Signal::new(Settings::default()),
-            hidden_requests: Signal::new(HashSet::new()),
+            sent_requests: Signal::new(Vec::new()),
+            hidden_unlocked: Signal::new(false),
+            quick_rev: Signal::new(0),
             media_rev: Signal::new(0),
             group_rev: Signal::new(0),
             poll_rev: Signal::new(HashMap::new()),
@@ -165,14 +173,15 @@ impl Ui {
         if *self.open.peek() == t {
             return;
         }
-        let unread = t.as_ref().is_some_and(|t| {
+        let conv = t.as_ref().and_then(|t| {
             backend
                 .conversations()
                 .ok()
                 .and_then(|cs| cs.into_iter().find(|c| c.id == t.id))
-                .is_some_and(|c| c.unread_count > 0)
         });
+        let unread = conv.as_ref().is_some_and(|c| c.unread_count > 0);
         backend.set_open_thread(t.as_ref().map(|t| t.id.as_str()));
+        // `set_open_thread` cũng bỏ dấu “đánh dấu chưa đọc” (như Zalo).
         if let (true, Some(t)) = (unread, &t) {
             let (backend, id) = (backend.clone(), t.id.clone());
             self.spawn_app(async move {
@@ -250,7 +259,8 @@ impl Ui {
         self.lightbox.set(None);
         self.dialog.set(None);
         self.view.set(View::Chat);
-        self.hidden_requests.write().clear();
+        self.sent_requests.write().clear();
+        self.hidden_unlocked.set(false);
         self.jump.set(None);
         self.poll_rev.write().clear();
         self.typing.write().clear();

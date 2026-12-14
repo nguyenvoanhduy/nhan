@@ -79,6 +79,8 @@ impl Inner {
             return Err(format!("Ảnh “{}” vượt quá 100 MB", f.name));
         }
         let caption = caption.filter(|c| !c.trim().is_empty());
+        // Album (≥ 2 ảnh) mang chung một `group_layout_id`, như Zalo.
+        let layout = (images.len() > 1).then(|| format!("album-{}", self.next()));
         // Chú thích (+ @nhắc tên) nằm ở ảnh đầu của album — UI hiển thị dưới cả lưới.
         let pending: Vec<(Message, &OutgoingFile)> = images
             .iter()
@@ -86,7 +88,7 @@ impl Inner {
             .map(|(i, f)| {
                 let (width, height) = image_size(&f.bytes).unzip();
                 let content = Content::Image {
-                    group_layout_id: None,
+                    group_layout_id: layout.clone(),
                     url: String::new(),
                     thumb_url: None,
                     width,
@@ -108,7 +110,7 @@ impl Inner {
             }
             let (width, height) = image_size(&f.bytes).unzip();
             let content = Content::Image {
-                group_layout_id: None,
+                group_layout_id: layout.clone(),
                 url: uploaded_url(f, "image/jpeg"),
                 thumb_url: None,
                 width,
@@ -149,8 +151,8 @@ impl Inner {
             &thread_id,
             kind,
             Content::Video {
-                height: None,
-                width: None,
+                height: Some(height),
+                width: Some(width),
                 url: String::new(),
                 thumb_url: thumb_url.clone(),
                 duration_ms: Some(duration_ms),
@@ -168,8 +170,8 @@ impl Inner {
             ));
         }
         let content = Content::Video {
-            height: None,
-            width: None,
+            height: Some(height),
+            width: Some(width),
             url: uploaded_url(&video, "video/mp4"),
             thumb_url,
             duration_ms: Some(duration_ms),

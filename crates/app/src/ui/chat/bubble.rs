@@ -2,14 +2,15 @@
 //! Album (`album` ≥ 2 ảnh) hiển thị thành một lưới; thu hồi / xoá áp cho cả album.
 
 use dioxus::prelude::*;
-use shared::model::{Content, Message, SendStatus};
+use shared::model::{Content, Message, SendStatus, Urgency};
 
 use super::content::{AlbumGrid, MessageContent, is_bare};
 use crate::icons::{I, Icon};
 use crate::ui::avatar::Avatar;
-use crate::ui::format::clock;
+use crate::ui::format::{clock, ttl_left};
 use crate::ui::media::{save_to_disk, saveable};
 use crate::ui::state::{use_backend, use_ui};
+use crate::util::sleep;
 
 pub const QUICK_REACTIONS: [&str; 6] = ["👍", "❤️", "😆", "😮", "😢", "😡"];
 
@@ -213,6 +214,9 @@ pub fn Bubble(
                             MessageContent { msg: msg.clone(), bare: true, time: last.then(|| time.clone()) }
                         } else {
                             div { class: "rounded-lg border px-3 py-2 shadow-[0_1px_1px_rgba(0,0,0,0.04)] {frame}",
+                                if msg.urgency != Urgency::Normal && !msg.recalled {
+                                    UrgencyTag { urgency: msg.urgency }
+                                }
                                 if let Some(q) = &msg.quote {
                                     if !msg.recalled {
                                         div { class: "mb-1.5 rounded-r border-l-2 border-primary bg-black/[0.04] px-2 py-1",
@@ -233,7 +237,14 @@ pub fn Bubble(
                                 } else {
                                     MessageContent { msg: msg.clone(), bare: false }
                                 }
-                                if last {
+                                if msg.ttl_ms.is_some() && !msg.recalled {
+                                    div { class: "mt-1 flex items-center gap-2 text-[11px] text-gray-500",
+                                        TtlTag { msg: msg.clone() }
+                                        if last {
+                                            span { "{time}" }
+                                        }
+                                    }
+                                } else if last {
                                     div { class: "mt-1 text-[11px] text-gray-500", "{time}" }
                                 }
                             }
@@ -320,6 +331,43 @@ pub fn Bubble(
                     }
                 }
             }
+        }
+    }
+}
+
+/// Nhãn "Quan trọng" (cam) / "Khẩn cấp" (đỏ) ở đầu bong bóng.
+#[component]
+fn UrgencyTag(urgency: Urgency) -> Element {
+    let (class, text) = match urgency {
+        Urgency::Urgent => ("bg-red-600 text-white dark:bg-red-500", "KHẨN CẤP"),
+        _ => ("bg-[#f27806] text-white", "QUAN TRỌNG"),
+    };
+    rsx! {
+        div { class: "mb-1.5 flex", "data-urgency": "{text}",
+            span { class: "flex items-center gap-1 rounded px-1.5 py-px text-[10.5px] font-bold tracking-wide {class}",
+                Icon { name: I::Flag, size: 11, stroke: 2.5 }
+                "{text}"
+            }
+        }
+    }
+}
+
+/// Đồng hồ cát + thời gian còn lại của tin tự huỷ (cập nhật mỗi giây).
+#[component]
+fn TtlTag(msg: Message) -> Element {
+    let mut tick = use_signal(|| 0u64);
+    use_future(move || async move {
+        loop {
+            sleep(1000).await;
+            *tick.write() += 1;
+        }
+    });
+    let _ = tick();
+    let left = ttl_left(&msg).unwrap_or_default();
+    rsx! {
+        span { class: "flex items-center gap-0.5 font-medium text-amber-700 dark:text-amber-800", title: "Tin tự huỷ", "data-ttl": "1",
+            Icon { name: I::Hourglass, size: 11 }
+            "{left}"
         }
     }
 }

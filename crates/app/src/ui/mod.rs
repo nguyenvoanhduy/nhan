@@ -15,6 +15,9 @@
 //! - `group`: quản trị nhóm (vai trò, cài đặt, duyệt thành viên, link mời) và bảng tin nhóm.
 //! - `poll`: thẻ bình chọn, chi tiết, tạo bình chọn.
 //! - `media`: ảnh qua cache, "Lưu về máy".
+//! - `hidden`: mã PIN cho trò chuyện ẩn (đặt / đổi / mở khoá).
+//! - `invites`: lời mời vào nhóm, "Vào nhóm bằng link".
+//! - `reminders`: mục "Nhắc hẹn" trong panel thông tin.
 
 mod avatar;
 mod chat;
@@ -23,7 +26,9 @@ mod conv_list;
 pub mod format;
 mod forward;
 mod group;
+mod hidden;
 mod info;
+mod invites;
 mod lightbox;
 mod login;
 mod media;
@@ -31,6 +36,7 @@ mod nav;
 mod people;
 mod poll;
 mod profile;
+mod reminders;
 mod settings;
 mod state;
 
@@ -47,6 +53,7 @@ use self::contacts::ContactsPage;
 use self::conv_list::ConversationList;
 use self::forward::ForwardDialog;
 use self::info::InfoPanel;
+use self::invites::JoinGroupDialog;
 use self::lightbox::Lightbox;
 use self::nav::NavRail;
 use self::people::{AddFriendDialog, CreateGroupDialog};
@@ -121,6 +128,7 @@ pub fn MainLayout() -> Element {
             Some(Dialog::CreateGroup) => rsx! { CreateGroupDialog {} },
             Some(Dialog::Profile(id)) => rsx! { ProfileHost { key: "{id}", user_id: id.clone() } },
             Some(Dialog::CreatePoll(gid)) => rsx! { CreatePollDialog { key: "{gid}", group_id: gid.clone() } },
+            Some(Dialog::JoinGroup(link)) => rsx! { JoinGroupDialog { key: "{link}", link: link.clone() } },
             None => rsx! {},
         }
         Lightbox {}

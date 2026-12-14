@@ -316,6 +316,8 @@ if (part === "all" || part === "core") {
   await wait(p, 300);
   await shot(p, "conv-menu-mute");
   await p.getByText("Tắt thông báo", { exact: true }).first().click();
+  await wait(p, 200);
+  await p.getByRole("menuitem", { name: "Cho đến khi được mở lại" }).click();
   await wait(p, 600);
   console.log(`Tiêu đề trang sau khi tắt thông báo Minh Anh: ${await p.title()}`);
   await p.getByText("Minh Anh", { exact: true }).first().click();
@@ -377,7 +379,7 @@ async function phase6Flow() {
   await wait(p, 300);
   await shot(p, "contacts-requests");
   // Bỏ qua một lời mời, đồng ý một lời mời.
-  await p.getByRole("button", { name: "Bỏ qua" }).last().click();
+  await p.getByRole("button", { name: "Từ chối" }).last().click();
   await p.getByRole("button", { name: "Đồng ý" }).first().click();
   await wait(p, 700);
   await shot(p, "contacts-requests-after");
@@ -1124,6 +1126,341 @@ async function phase66Flow() {
   await b.close();
 }
 
+// --- Phase 6.7: kiểu chữ, mức độ, tự huỷ, cờ hội thoại, tin nhắn nhanh, xem trước link,
+// lời mời vào nhóm, vào nhóm bằng link, nhắc hẹn, album theo layout id, video dọc.
+async function phase67Flow() {
+  const p = await open("#logged-in");
+  await wait(p, 1500);
+  const convItem = (name) => p.locator("aside .group").filter({ hasText: name }).first();
+  const box = p.locator("#composer-input");
+  const scroll = p.locator("#msg-scroll");
+  const toBottom = async () => {
+    await scroll.evaluate((el) => (el.scrollTop = el.scrollHeight));
+    await wait(p, 400);
+  };
+  const ensureInfo = async () => {
+    await wait(p, 600);
+    if (!(await p.locator("[data-testid='reminders']").count())) {
+      await p.locator("main header [title='Thông tin hội thoại']").click();
+      await wait(p, 900);
+    }
+  };
+  const closeMenu = async () => {
+    await p.keyboard.press("Escape");
+    await p.mouse.click(1300, 30);
+    await wait(p, 200);
+  };
+
+  // Danh sách: chấm "chưa đọc" (Phạm Quốc Huy), tắt thông báo có hạn (Lớp K62), "Lưu trữ" ở cuối.
+  await shot(p, "list");
+  console.log(
+    "marked-unread:",
+    await p.locator("[data-marked-unread]").count(),
+    "muted:",
+    await p.locator("[data-muted]").count(),
+    "hidden visible (Đỗ Ngọc Lan):",
+    await p.locator("[data-testid='conv-list']").getByText("Đỗ Ngọc Lan").count(),
+  );
+
+  // Tin có kiểu chữ + "quan trọng" (Dự án Rust).
+  await convItem("Nhóm Dự án Rust").click();
+  await wait(p, 1000);
+  await scroll.getByText("Checklist phát hành 0.1:").scrollIntoViewIfNeeded();
+  await wait(p, 300);
+  await shot(p, "styled");
+
+  // Tin "khẩn cấp" + tin tự xoá 7 ngày ở header (Trần Bảo).
+  await convItem("Trần Bảo").click();
+  await wait(p, 900);
+  await toBottom();
+  await shot(p, "urgent-autodelete");
+  console.log("auto-delete chip:", await p.locator("[data-testid='auto-delete-chip']").count());
+
+  // Tin tự huỷ (Minh Anh): tin đã hết hạn không hiện.
+  await convItem("Minh Anh").click();
+  await wait(p, 900);
+  await toBottom();
+  await shot(p, "ttl");
+  console.log("expired visible:", await p.getByText("Tin này đã tự huỷ").count());
+
+  // Soạn có định dạng: thanh "Aa", Ctrl+B, màu.
+  await p.locator("[data-testid='format-toggle']").click();
+  await wait(p, 200);
+  await box.click();
+  await p.keyboard.type("Chào ");
+  await p.keyboard.press("Control+b");
+  await p.keyboard.type("cả nhà");
+  await p.keyboard.press("Control+b");
+  await p.keyboard.type(" — ");
+  await p.locator("[data-testid='format-bar'] [title='Chữ màu Đỏ']").click();
+  await p.keyboard.type("nhớ đúng giờ");
+  await wait(p, 200);
+  await shot(p, "format-typing");
+  // Mức độ + tự huỷ.
+  await p.locator("[data-testid='send-option-button']").click();
+  await wait(p, 200);
+  await shot(p, "send-option-menu");
+  await p.getByRole("menuitemradio", { name: "Khẩn cấp" }).click();
+  await wait(p, 100);
+  if (!(await p.locator("[data-testid='send-option-menu']").count())) {
+    await p.locator("[data-testid='send-option-button']").click();
+  }
+  await p.getByRole("menuitemradio", { name: "1 phút" }).click();
+  await wait(p, 200);
+  await closeMenu();
+  await shot(p, "send-options");
+  await box.press("Enter");
+  await wait(p, 1000);
+  await toBottom();
+  await shot(p, "sent-styled");
+
+  // Tin nhắn nhanh: "/" → gợi ý → Enter chèn.
+  await box.click();
+  await p.keyboard.type("/c");
+  await wait(p, 300);
+  await shot(p, "quick-popup");
+  await box.press("Enter");
+  await wait(p, 200);
+  await shot(p, "quick-inserted");
+  await box.fill("");
+
+  // Xem trước link khi soạn, gửi thẻ link.
+  await box.click();
+  await p.keyboard.type("Xem cái này nhé https://www.rust-lang.org/learn");
+  await wait(p, 1400);
+  await shot(p, "link-preview");
+  await box.press("Enter");
+  await wait(p, 1600);
+  await toBottom();
+  await shot(p, "link-sent");
+
+  // Menu ngữ cảnh: các mục mới + menu con.
+  await convItem("Phạm Quốc Huy").click({ button: "right" });
+  await wait(p, 250);
+  await shot(p, "conv-menu");
+  await p.locator("[data-testid='conv-menu']").getByText("Tắt thông báo", { exact: true }).click();
+  await wait(p, 200);
+  await shot(p, "conv-menu-mute");
+  await p.getByRole("menuitem", { name: "Trong 1 giờ" }).click();
+  await wait(p, 600);
+  await convItem("Lớp K62 CNTT").click({ button: "right" });
+  await wait(p, 250);
+  await shot(p, "conv-menu-muted");
+  console.log("mute-left:", await p.locator("[data-testid='mute-left']").innerText());
+  await closeMenu();
+  await convItem("Minh Anh").click({ button: "right" });
+  await wait(p, 250);
+  await p.locator("[data-testid='conv-menu']").getByText("Tin nhắn tự xoá").click();
+  await wait(p, 200);
+  await shot(p, "conv-menu-autodelete");
+  await p.getByRole("menuitemradio", { name: "1 ngày" }).click();
+  await wait(p, 700);
+  await shot(p, "autodelete-header");
+
+  // Đánh dấu chưa đọc hội thoại đang mở → đóng hội thoại, hiện chấm.
+  await convItem("Minh Anh").click({ button: "right" });
+  await wait(p, 250);
+  await p.locator("[data-testid='conv-menu']").getByText("Đánh dấu chưa đọc").click();
+  await wait(p, 700);
+  await shot(p, "marked-unread");
+
+  // Lưu trữ.
+  await p.locator("[data-testid='archived-toggle']").click();
+  await wait(p, 300);
+  await shot(p, "archived");
+  await p.locator("[data-testid='archived-toggle']").click();
+
+  // Xoá hội thoại: hộp xác nhận.
+  await convItem("Hồ Mỹ Linh").click({ button: "right" });
+  await wait(p, 250);
+  await p.locator("[data-testid='conv-menu']").getByText("Xoá hội thoại").click();
+  await wait(p, 250);
+  await shot(p, "delete-confirm");
+  await p.getByRole("dialog").getByRole("button", { name: "Huỷ" }).click();
+  await wait(p, 200);
+
+  // Link mời nhóm trong tin nhắn → hộp thoại vào nhóm.
+  await convItem("Vũ Hải Đăng").click();
+  await wait(p, 900);
+  await toBottom();
+  await p.locator("[data-group-link]").first().click();
+  await wait(p, 900);
+  await shot(p, "join-dialog");
+  await p.getByRole("dialog").getByRole("button", { name: "Tham gia nhóm" }).click();
+  await wait(p, 1200);
+  await shot(p, "joined");
+
+  // Trò chuyện ẩn: gõ mã PIN vào ô tìm kiếm.
+  await p.locator("#conv-search").fill("1234");
+  await wait(p, 500);
+  await shot(p, "hidden-search");
+  await p.getByRole("button", { name: "Hiện trong danh sách" }).click();
+  await wait(p, 400);
+  await shot(p, "hidden-unlocked");
+  await p.locator("[data-testid='hidden-banner']").getByRole("button", { name: "Khoá lại" }).click();
+  await wait(p, 300);
+  // Ẩn thêm một hội thoại (đã có mã PIN).
+  await convItem("Phạm Quốc Huy").click({ button: "right" });
+  await wait(p, 250);
+  await p.locator("[data-testid='conv-menu']").getByText("Ẩn trò chuyện").click();
+  await wait(p, 700);
+  await shot(p, "hidden-done");
+
+  // Panel thông tin: nhắc hẹn + tắt thông báo có thời hạn.
+  await convItem("Nhóm Dự án Rust").click();
+  await wait(p, 900);
+  await ensureInfo();
+  await p.locator("[data-testid='reminders']").scrollIntoViewIfNeeded();
+  await shot(p, "reminders");
+  await p.locator("[data-testid='reminders'] [title='Tạo nhắc hẹn']").click();
+  await wait(p, 200);
+  await p.getByRole("dialog").getByPlaceholder("Vd: Họp nhóm tuần").fill("Chốt danh sách tính năng 0.2");
+  await p.getByRole("dialog").locator("select").selectOption({ label: "Hằng tuần" });
+  await wait(p, 200);
+  await shot(p, "reminder-create");
+  await p.getByRole("dialog").getByRole("button", { name: "Tạo nhắc hẹn" }).click();
+  await wait(p, 1200);
+  await p.locator("[data-testid='reminders']").scrollIntoViewIfNeeded();
+  await shot(p, "reminder-created");
+  await p.locator("aside").last().evaluate((el) => (el.scrollTop = 0));
+  await p.locator("[data-testid='info-mute']").click();
+  await wait(p, 250);
+  await shot(p, "info-mute-menu");
+  await p.getByRole("menuitem", { name: "Cho đến 8:00 sáng" }).click();
+  await wait(p, 600);
+  await shot(p, "info-muted");
+  await p.locator("main header [title='Thông tin hội thoại']").click();
+
+  // Hai album cùng phút tách theo layout id + video dọc.
+  await convItem("Lê Thu Hà").click();
+  await wait(p, 1000);
+  await scroll.getByText("Video dọc quay đồi chè", { exact: true }).scrollIntoViewIfNeeded();
+  await wait(p, 300);
+  await shot(p, "albums-video");
+  console.log("portrait videos:", await p.locator("[data-portrait='true']").count());
+
+  // Danh bạ: lời mời vào nhóm, vào nhóm bằng link (cần duyệt), lời mời kết bạn.
+  await p.locator("nav [title='Danh bạ']").click();
+  await wait(p, 300);
+  await p.getByRole("button", { name: /Lời mời vào nhóm/ }).first().click();
+  await wait(p, 700);
+  await shot(p, "group-invites");
+  await p.locator("[data-invite]").first().getByRole("button", { name: "Tham gia" }).click();
+  await wait(p, 900);
+  await shot(p, "group-invites-after");
+  await p.getByRole("button", { name: "Vào nhóm bằng link" }).click();
+  await wait(p, 200);
+  const link = p.getByRole("dialog").getByPlaceholder(/Dán link nhóm/);
+  await link.fill("zalo.me/g/mockduyet");
+  await link.press("Enter");
+  await wait(p, 900);
+  await shot(p, "join-approval");
+  await p.getByRole("dialog").getByRole("button", { name: "Gửi yêu cầu tham gia" }).click();
+  await wait(p, 900);
+  await shot(p, "join-pending");
+  await p.getByRole("dialog").getByRole("button", { name: "Đóng" }).last().click();
+  // Lời mời kết bạn: gửi một lời mời → "Đã gửi" → Thu hồi.
+  await p.locator("aside [title='Thêm bạn']").first().click();
+  await wait(p, 200);
+  const phone = p.locator("#add-friend-phone");
+  await phone.fill("0900000001");
+  await phone.press("Enter");
+  await wait(p, 800);
+  await p.getByRole("button", { name: "Kết bạn", exact: true }).click();
+  await wait(p, 200);
+  await p.getByRole("button", { name: "Gửi lời mời" }).click();
+  await wait(p, 700);
+  await p.getByRole("dialog").getByRole("button", { name: "Huỷ" }).click().catch(() => {});
+  await p.keyboard.press("Escape");
+  await p.getByRole("button", { name: /Lời mời kết bạn/ }).first().click();
+  await wait(p, 400);
+  await shot(p, "requests");
+  await p.locator("[data-sent]").first().getByRole("button", { name: "Thu hồi" }).click();
+  await wait(p, 700);
+  await shot(p, "requests-undone");
+
+  // Cài đặt: tin nhắn nhanh + trò chuyện ẩn.
+  await p.locator("nav [title='Cài đặt']").click();
+  await wait(p, 300);
+  await p.getByRole("button", { name: "Tin nhắn nhanh", exact: true }).click();
+  await wait(p, 600);
+  await shot(p, "settings-quick");
+  await p.getByRole("button", { name: "Thêm tin nhắn nhanh" }).click();
+  await p.locator("[data-testid='quick-editor'] input").fill("/hen");
+  await p.locator("[data-testid='quick-editor'] textarea").fill("Hẹn gặp bạn lúc 9 giờ sáng mai nhé!");
+  await wait(p, 200);
+  await shot(p, "settings-quick-edit");
+  await p.locator("[data-testid='quick-editor']").getByRole("button", { name: "Lưu" }).click();
+  await wait(p, 600);
+  await p.getByRole("button", { name: "Trò chuyện ẩn", exact: true }).click();
+  await wait(p, 600);
+  await shot(p, "settings-hidden");
+  // Xoá mã PIN → đặt mã mới.
+  await p.locator("[data-testid='hidden-settings']").getByRole("button", { name: "Xoá mã PIN" }).click();
+  await wait(p, 200);
+  await p.getByRole("dialog").getByRole("button", { name: "Xoá mã PIN" }).click();
+  await wait(p, 600);
+  await p.locator("[data-testid='hidden-settings']").getByRole("button", { name: "Đặt mã PIN" }).click();
+  await wait(p, 200);
+  await p.locator("[data-pin='Mã PIN mới']").fill("2468");
+  await p.locator("[data-pin='Nhập lại mã PIN mới']").fill("2468");
+  await shot(p, "pin-dialog");
+  await p.locator("[data-pin='Nhập lại mã PIN mới']").press("Enter");
+  await wait(p, 700);
+  await shot(p, "settings-hidden-after");
+
+  // Giao diện tối.
+  await p.getByRole("button", { name: "Giao diện", exact: true }).click();
+  await p.getByRole("radio", { name: /Tối/ }).click();
+  await wait(p, 300);
+  await shot(p, "dark-settings-quick");
+  await p.locator("nav [title='Tin nhắn']").click();
+  await wait(p, 300);
+  await convItem("Nhóm Dự án Rust").click();
+  await wait(p, 900);
+  await scroll.getByText("Checklist phát hành 0.1:").scrollIntoViewIfNeeded();
+  await shot(p, "dark-styled");
+  await convItem("Trần Bảo").click();
+  await wait(p, 900);
+  await toBottom();
+  await p.locator("[data-testid='format-toggle']").click();
+  await box.click();
+  await p.keyboard.type("/");
+  await wait(p, 300);
+  await shot(p, "dark-composer");
+  await box.fill("https://dioxuslabs.com/learn");
+  await wait(p, 1400);
+  await shot(p, "dark-link-preview");
+  await box.fill("");
+  await convItem("Lớp K62 CNTT").click({ button: "right" });
+  await wait(p, 250);
+  await p.locator("[data-testid='conv-menu']").getByText("Tin nhắn tự xoá").click();
+  await wait(p, 200);
+  await shot(p, "dark-conv-menu");
+  await closeMenu();
+  await p.locator("[data-testid='archived-toggle']").click();
+  await wait(p, 300);
+  await shot(p, "dark-archived");
+  await convItem("Nhóm Dự án Rust").click();
+  await wait(p, 900);
+  await ensureInfo();
+  await p.locator("[data-testid='reminders']").scrollIntoViewIfNeeded();
+  await shot(p, "dark-reminders");
+  await p.locator("nav [title='Danh bạ']").click();
+  await wait(p, 300);
+  await p.getByRole("button", { name: /Lời mời vào nhóm/ }).first().click();
+  await wait(p, 700);
+  await p.getByRole("button", { name: "Vào nhóm bằng link" }).click();
+  const link2 = p.getByRole("dialog").getByPlaceholder(/Dán link nhóm/);
+  await link2.fill("https://zalo.me/g/mockrust01");
+  await link2.press("Enter");
+  await wait(p, 900);
+  await shot(p, "dark-join-member");
+  await p.getByRole("dialog").getByRole("button", { name: "Đóng" }).last().click();
+  await shot(p, "dark-group-invites");
+  await p.context().close();
+}
+
 if (part === "all" || part === "media") {
   await mediaFlow();
 }
@@ -1138,6 +1475,10 @@ if (part === "all" || part === "phase65") {
 
 if (part === "all" || part === "phase66") {
   await phase66Flow();
+}
+
+if (part === "all" || part === "phase67") {
+  await phase67Flow();
 }
 
 console.log(errors.length ? `Lỗi console:\n${errors.join("\n")}` : "Không có lỗi console");

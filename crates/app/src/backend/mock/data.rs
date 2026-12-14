@@ -936,7 +936,7 @@ pub(super) fn seed(now: Timestamp) -> Seed {
 }
 
 /// Mốc giờ địa phương `hour:minute` của ngày (hôm nay + `days`).
-fn at_local(now: Timestamp, days: i64, hour: u8, minute: u8) -> Timestamp {
+pub(super) fn at_local(now: Timestamp, days: i64, hour: u8, minute: u8) -> Timestamp {
     let t = crate::util::local(now + Duration::days(days));
     let clock = time::Time::from_hms(hour, minute, 0).unwrap_or(time::Time::MIDNIGHT);
     t.replace_time(clock).to_offset(time::UtcOffset::UTC)

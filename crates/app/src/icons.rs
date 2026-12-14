@@ -80,6 +80,18 @@ pub enum I {
     User,
     Pause,
     Mic,
+    Hourglass,
+    Archive,
+    ArchiveRestore,
+    Eye,
+    EyeOff,
+    MessageDot,
+    List,
+    ListOrdered,
+    Zap,
+    LogIn,
+    Repeat,
+    Flag,
 }
 
 #[component]
@@ -452,6 +464,72 @@ pub fn Icon(
         I::User => rsx! {
             path { d: "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" }
             circle { cx: "12", cy: "7", r: "4" }
+        },
+        I::Hourglass => rsx! {
+            path { d: "M5 22h14" }
+            path { d: "M5 2h14" }
+            path { d: "M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22" }
+            path { d: "M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2" }
+        },
+        I::Archive => rsx! {
+            rect { width: "20", height: "5", x: "2", y: "3", rx: "1" }
+            path { d: "M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8" }
+            path { d: "M10 12h4" }
+        },
+        I::ArchiveRestore => rsx! {
+            rect { width: "20", height: "5", x: "2", y: "3", rx: "1" }
+            path { d: "M4 8v11a2 2 0 0 0 2 2h2" }
+            path { d: "M20 8v11a2 2 0 0 1-2 2h-2" }
+            path { d: "m9 15 3-3 3 3" }
+            path { d: "M12 12v9" }
+        },
+        I::Eye => rsx! {
+            path { d: "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" }
+            circle { cx: "12", cy: "12", r: "3" }
+        },
+        I::EyeOff => rsx! {
+            path { d: "M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" }
+            path { d: "M14.084 14.158a3 3 0 0 1-4.242-4.242" }
+            path { d: "M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" }
+            path { d: "m2 2 20 20" }
+        },
+        I::MessageDot => rsx! {
+            path { d: "M11.7 3H5a2 2 0 0 0-2 2v16l4-4h12a2 2 0 0 0 2-2v-2.7" }
+            circle { cx: "18", cy: "6", r: "3" }
+        },
+        I::List => rsx! {
+            path { d: "M3 12h.01" }
+            path { d: "M3 18h.01" }
+            path { d: "M3 6h.01" }
+            path { d: "M8 12h13" }
+            path { d: "M8 18h13" }
+            path { d: "M8 6h13" }
+        },
+        I::ListOrdered => rsx! {
+            path { d: "M10 12h11" }
+            path { d: "M10 18h11" }
+            path { d: "M10 6h11" }
+            path { d: "M4 10h2" }
+            path { d: "M4 6h1v4" }
+            path { d: "M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" }
+        },
+        I::Zap => rsx! {
+            path { d: "M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z" }
+        },
+        I::LogIn => rsx! {
+            path { d: "M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4" }
+            path { d: "m10 17 5-5-5-5" }
+            path { d: "M15 12H3" }
+        },
+        I::Repeat => rsx! {
+            path { d: "m17 2 4 4-4 4" }
+            path { d: "M3 11v-1a4 4 0 0 1 4-4h14" }
+            path { d: "m7 22-4-4 4-4" }
+            path { d: "M21 13v1a4 4 0 0 1-4 4H3" }
+        },
+        I::Flag => rsx! {
+            path { d: "M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" }
+            path { d: "M4 22v-7" }
         },
         I::Info => rsx! {
             circle { cx: "12", cy: "12", r: "10" }

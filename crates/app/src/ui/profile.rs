@@ -77,6 +77,17 @@ enum Confirm {
     Unfriend,
     Block,
     Unblock,
+    /// Thu hồi lời mời kết bạn đã gửi.
+    Undo,
+}
+
+/// Ghi nhớ lời mời kết bạn vừa gửi (Danh bạ › "Lời mời đã gửi"; chỉ trong phiên).
+pub fn remember_sent(ui: super::state::Ui, user: &shared::model::User) {
+    let mut sent = ui.sent_requests;
+    let mut v = sent.write();
+    if !v.iter().any(|u| u.id == user.id) {
+        v.insert(0, user.clone());
+    }
 }
 
 /// Trang cá nhân của người khác.
@@ -162,6 +173,7 @@ fn ProfileDialog(user_id: String) -> Element {
                     Confirm::Unfriend => backend.remove_friend(&id).await,
                     Confirm::Block => backend.set_blocked(&id, true).await,
                     Confirm::Unblock => backend.set_blocked(&id, false).await,
+                    Confirm::Undo => backend.undo_friend_request(&id).await,
                 };
                 busy.set(false);
                 confirm.set(None);
@@ -171,7 +183,12 @@ fn ProfileDialog(user_id: String) -> Element {
                             Confirm::Unfriend => "Đã huỷ kết bạn",
                             Confirm::Block => "Đã chặn tin nhắn",
                             Confirm::Unblock => "Đã bỏ chặn",
+                            Confirm::Undo => "Đã thu hồi lời mời kết bạn",
                         });
+                        if c == Confirm::Undo {
+                            let mut sent = ui.sent_requests;
+                            sent.write().retain(|u| u.id != id);
+                        }
                         *reload.write() += 1;
                     }
                     Err(e) => ui.toast(format!("Không thực hiện được: {e}")),
@@ -211,13 +228,13 @@ fn ProfileDialog(user_id: String) -> Element {
     let mut save_alias_key = save_alias.clone();
     let mut save_alias_click = save_alias;
     let send_request = {
-        let (backend, id) = (backend.clone(), u.id.clone());
+        let (backend, id, sent_user) = (backend.clone(), u.id.clone(), u.clone());
         move |_: MouseEvent| {
             if *busy.peek() {
                 return;
             }
             busy.set(true);
-            let (backend, id) = (backend.clone(), id.clone());
+            let (backend, id, sent_user) = (backend.clone(), id.clone(), sent_user.clone());
             let text = greeting.peek().trim().to_string();
             spawn(async move {
                 let res = backend.send_friend_request(&id, &text).await;
@@ -226,6 +243,7 @@ fn ProfileDialog(user_id: String) -> Element {
                     Ok(()) => {
                         composing.set(false);
                         ui.notice("Đã gửi lời mời kết bạn");
+                        remember_sent(ui, &sent_user);
                         *reload.write() += 1;
                     }
                     Err(e) => ui.toast(format!("Không gửi được lời mời: {e}")),
@@ -242,6 +260,7 @@ fn ProfileDialog(user_id: String) -> Element {
     };
     let mut act_confirm = act.clone();
     let mut act_unblock = act.clone();
+    let mut act_undo = act.clone();
     let blocked = p.is_blocked;
 
     rsx! {
@@ -418,6 +437,16 @@ fn ProfileDialog(user_id: String) -> Element {
                             onclick: move |_| confirm.set(Some(Confirm::Block)),
                             Icon { name: I::Ban, size: 17 }
                             "Chặn tin nhắn"
+                        }
+                    }
+                    if !u.is_friend && p.request_sent {
+                        button {
+                            class: "-mx-1.5 flex items-center gap-2.5 rounded-md px-1.5 py-2 text-left text-[14px] text-gray-800 hover:bg-gray-100",
+                            "data-testid": "undo-request",
+                            disabled: busy(),
+                            onclick: move |_| act_undo(Confirm::Undo),
+                            Icon { name: I::Undo, size: 17 }
+                            "Thu hồi lời mời kết bạn"
                         }
                     }
                     if u.is_friend {
