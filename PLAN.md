@@ -153,9 +153,11 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
   — ✅ 2026-12-12: app desktop (`dx build`) khôi phục phiên tài khoản phụ, người dùng nhắn qua lại với điện thoại OK; `e2e/flows.mjs` chụp 21 ảnh bản web
 
 ### Phase 5 — Media
-- [ ] Gửi ảnh/file (chọn file, kéo-thả, dán ảnh) qua `uploadAttachment`; tải & cache ảnh/file nhận được
-- [ ] Sticker picker; lightbox xem ảnh; panel thông tin hiện lưới ảnh/file
-- **DoD:** gửi/nhận ảnh, file, sticker hai chiều với điện thoại
+- [x] Gửi ảnh/file (chọn file, kéo-thả, dán ảnh) qua `uploadAttachment`; tải & cache ảnh/file nhận được
+  (thả vào khung tin = gửi ngay, thả vào ô soạn = vào khay xem trước; ảnh/tệp nhận hiển thị bằng URL của Zalo, chưa cache về máy)
+- [x] Sticker picker; lightbox xem ảnh; panel thông tin hiện lưới ảnh/file
+- **DoD:** gửi/nhận ảnh, file, sticker hai chiều với điện thoại — ✅ 2026-12-14 (người dùng thử trên app desktop)
+- Chưa có: album nhiều ảnh, chú thích ảnh, gửi lại media lỗi, GIF gửi dạng tệp, ảnh > 3 MiB (nhiều chunk) chưa thử live
 
 ### Phase 6 — Danh bạ, nhóm, tìm kiếm, cài đặt
 - [ ] Trang Danh bạ (bạn bè A-Z, lời mời, nhóm); tìm người theo SĐT; kết bạn

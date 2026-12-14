@@ -34,7 +34,7 @@ const SEEN_DEBOUNCE_MS: u32 = 1000;
 const SEEN_FOCUS_POLL_MS: u32 = 1500;
 pub const SCROLL_ID: &str = "msg-scroll";
 /// Sau `dragleave` chừng này mà không có `dragover` thì coi như đã kéo ra ngoài.
-const DRAG_LEAVE_MS: u32 = 120;
+const DRAG_LEAVE_MS: u32 = 600;
 /// Hai tin liên tiếp cùng người gửi cách nhau quá 5 phút thì tách nhóm.
 const GROUP_GAP_SECS: i64 = 5 * 60;
 
@@ -114,6 +114,8 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
     // Tệp chờ gửi (chọn / kéo-thả / dán) và trạng thái đang kéo tệp vào khung chat.
     let attachments = use_signal(Vec::<Attachment>::new);
     let mut dragging = use_signal(|| false);
+    // Đang rê tệp trên ô soạn tin (thả → đính kèm) hay trên khung tin nhắn (thả → gửi ngay).
+    let mut drag_compose = use_signal(|| false);
     let mut last_drag_over = use_signal(|| 0i64);
     let mut seen = use_signal(|| None::<String>);
 
@@ -299,27 +301,35 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                 if !*dragging.peek() {
                     dragging.set(true);
                 }
+                if *drag_compose.peek() {
+                    drag_compose.set(false);
+                }
             },
             // `dragleave` cũng bắn khi rê qua phần tử con → chỉ ẩn nếu không còn `dragover` nữa.
             ondragleave: move |_| {
+                let left_at = now_ms();
                 spawn(async move {
                     sleep(DRAG_LEAVE_MS).await;
-                    if now_ms() - *last_drag_over.peek() >= i64::from(DRAG_LEAVE_MS) {
+                    // Có `dragover` sau lúc rời → con trỏ chỉ đi qua phần tử con, vẫn đang rê.
+                    if *last_drag_over.peek() < left_at {
                         dragging.set(false);
+                        drag_compose.set(false);
                     }
                 });
             },
-            ondrop: move |e| {
-                e.prevent_default();
-                dragging.set(false);
-                let files = e.files();
-                if !files.is_empty() {
-                    spawn(attach::ingest(attachments, ui, files));
+            // Thả vào khung tin nhắn → gửi ngay (ô soạn tin tự xử lý và chặn sự kiện lan lên).
+            ondrop: {
+                let (backend, id) = (backend.clone(), id.clone());
+                move |e: DragEvent| {
+                    e.prevent_default();
+                    dragging.set(false);
+                    let files = e.files();
+                    if !files.is_empty() {
+                        spawn(attach::send_now(backend.clone(), ui, id.clone(), kind, files));
+                    }
                 }
             },
-            if dragging() {
-                DropOverlay {}
-            }
+
             header { class: "flex h-[68px] shrink-0 items-center gap-3 border-b border-line bg-white px-4",
                 Avatar { name: title.clone(), url: avatar, group }
                 div { class: "min-w-0 flex-1",
@@ -356,6 +366,11 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                 }
             }
 
+            // Khung tin nhắn + lớp phủ "Thả để gửi ngay" (chỉ phủ phần này, không phủ ô soạn tin).
+            div { class: "relative flex min-h-0 flex-1 flex-col",
+            if dragging() && !drag_compose() {
+                DropOverlay { compose: false }
+            }
             // flex-col-reverse: trình duyệt tự neo ở đáy; chèn tin cũ lên đầu không làm nhảy vị trí.
             div {
                 id: SCROLL_ID,
@@ -391,13 +406,42 @@ pub fn ChatView(id: String, kind: ThreadKind) -> Element {
                     }
                 }
             }
+            }
 
-            Composer {
-                id: id.clone(),
-                kind,
-                title: title.clone(),
-                reply,
-                attachments,
+            // Vùng thả của ô soạn tin: thả vào đây → đưa vào khay xem trước để soạn kèm.
+            div {
+                class: "relative shrink-0",
+                ondragover: move |e| {
+                    e.prevent_default();
+                    e.stop_propagation();
+                    last_drag_over.set(now_ms());
+                    if !*dragging.peek() {
+                        dragging.set(true);
+                    }
+                    if !*drag_compose.peek() {
+                        drag_compose.set(true);
+                    }
+                },
+                ondrop: move |e| {
+                    e.prevent_default();
+                    e.stop_propagation();
+                    dragging.set(false);
+                    drag_compose.set(false);
+                    let files = e.files();
+                    if !files.is_empty() {
+                        spawn(attach::ingest(attachments, ui, files));
+                    }
+                },
+                Composer {
+                    id: id.clone(),
+                    kind,
+                    title: title.clone(),
+                    reply,
+                    attachments,
+                }
+                if dragging() && drag_compose() {
+                    DropOverlay { compose: true }
+                }
             }
         }
     }

@@ -12,8 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dioxus::html::FileData;
 use dioxus::prelude::*;
-use shared::model::OutgoingFile;
+use shared::model::{OutgoingFile, ThreadKind};
 
+use crate::backend::SharedBackend;
 use crate::icons::{I, Icon};
 use crate::ui::format::{file_ext, file_size};
 use crate::ui::state::Ui;
@@ -85,6 +86,41 @@ pub fn add(
 
 /// Đọc các tệp từ sự kiện chọn tệp / thả tệp của Dioxus rồi thêm vào khay.
 pub async fn ingest(tray: Signal<Vec<Attachment>>, ui: Ui, files: Vec<FileData>) {
+    let (items, warnings) = read_files(files).await;
+    add(tray, ui, items, warnings);
+}
+
+/// Thả tệp vào khung tin nhắn: gửi ngay, không qua khay xem trước.
+pub async fn send_now(
+    backend: SharedBackend,
+    ui: Ui,
+    thread_id: String,
+    kind: ThreadKind,
+    files: Vec<FileData>,
+) {
+    let (items, warnings) = read_files(files).await;
+    if !warnings.is_empty() {
+        ui.toast(warnings.join(" · "));
+    }
+    if items.is_empty() {
+        return;
+    }
+    let mut outgoing: Vec<OutgoingFile> = items.into_iter().map(|a| a.file).collect();
+    if outgoing.len() > MAX_ATTACH {
+        ui.toast(format!("Mỗi lần gửi tối đa {MAX_ATTACH} tệp — đã bỏ bớt."));
+        outgoing.truncate(MAX_ATTACH);
+    }
+    ui.spawn_app(async move {
+        let res = backend.send_files(&thread_id, kind, outgoing).await;
+        super::scroll_to_bottom();
+        if let Err(e) = res {
+            ui.toast(e);
+        }
+    });
+}
+
+/// Đọc tệp được thả / chọn → (tệp hợp lệ, cảnh báo).
+async fn read_files(files: Vec<FileData>) -> (Vec<Attachment>, Vec<String>) {
     let mut items = Vec::new();
     let mut warnings = Vec::new();
     for f in files {
@@ -99,7 +135,7 @@ pub async fn ingest(tray: Signal<Vec<Attachment>>, ui: Ui, files: Vec<FileData>)
             Err(_) => warnings.push(format!("Không đọc được “{name}”")),
         }
     }
-    add(tray, ui, items, warnings);
+    (items, warnings)
 }
 
 /// Gắn listener dán ảnh vào ô `input_id` và nhận tệp từ JS cho tới khi component bị huỷ.
@@ -248,15 +284,27 @@ pub fn ext_color(ext: &str) -> &'static str {
 
 /// Overlay "Thả tệp để gửi" khi kéo tệp vào khung chat.
 #[component]
-pub fn DropOverlay() -> Element {
+pub fn DropOverlay(compose: bool) -> Element {
+    let (headline, hint) = if compose {
+        (
+            "Thả để đính kèm vào tin đang soạn",
+            "Xem lại rồi nhấn Enter để gửi",
+        )
+    } else {
+        (
+            "Thả để gửi ngay",
+            "Thả vào ô soạn tin nếu muốn soạn kèm trước khi gửi",
+        )
+    };
+    let pad = if compose { "p-2" } else { "p-6" };
     rsx! {
-        div { class: "pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-primary/10 p-6 backdrop-blur-[1px]",
+        div { class: "pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-primary/10 {pad} backdrop-blur-[1px]",
             div { class: "flex h-full w-full flex-col items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-primary bg-white/80 text-primary",
                 span { class: "flex h-16 w-16 items-center justify-center rounded-full bg-[#e5efff]",
                     Icon { name: I::Paperclip, size: 30 }
                 }
-                div { class: "text-[18px] font-semibold", "Thả tệp để gửi" }
-                div { class: "text-[13px] text-gray-500", "Ảnh gửi dạng ảnh, tệp khác gửi dạng tệp · tối đa 100 MB mỗi tệp" }
+                div { class: "text-[18px] font-semibold", "{headline}" }
+                div { class: "text-[13px] text-gray-500", "{hint} · tối đa 100 MB mỗi tệp" }
             }
         }
     }
