@@ -649,6 +649,10 @@ pub trait Backend {
         let _ = user_id;
         Box::pin(async { Err("chưa hỗ trợ".into()) })
     }
+    /// Lời mời kết bạn mình đã gửi, đang chờ (mới nhất trước).
+    fn sent_friend_requests(&self) -> BoxFut<'_, BResult<Vec<User>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
     /// Thu hồi lời mời kết bạn mình đã gửi.
     fn undo_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
         let _ = user_id;

@@ -300,7 +300,21 @@ fn GroupsList() -> Element {
 #[component]
 fn RequestsList(requests: Vec<FriendRequest>) -> Element {
     let ui = use_ui();
-    let sent = (ui.sent_requests)();
+    let backend = use_backend();
+    // Lời mời đã gửi: lấy từ máy chủ, gộp với những lời mời vừa gửi trong phiên.
+    let server_sent = use_resource(move || {
+        let backend = backend.clone();
+        let _ = (ui.sent_requests)();
+        async move { backend.sent_friend_requests().await.unwrap_or_default() }
+    });
+    let mut sent = (ui.sent_requests)();
+    if let Some(list) = server_sent.read().as_ref() {
+        for u in list {
+            if !sent.iter().any(|s| s.id == u.id) {
+                sent.push(u.clone());
+            }
+        }
+    }
     rsx! {
         div { class: "mb-3 text-[14px] font-semibold text-gray-800", "Lời mời đã nhận ({requests.len()})" }
         if requests.is_empty() {
@@ -317,7 +331,7 @@ fn RequestsList(requests: Vec<FriendRequest>) -> Element {
         div { class: "mt-6 mb-3 text-[14px] font-semibold text-gray-800", "Lời mời đã gửi ({sent.len()})" }
         if sent.is_empty() {
             div { class: "rounded-lg bg-surface px-6 py-8 text-center text-[13px] text-gray-500 shadow-[0_1px_2px_rgba(0,0,0,0.06)]",
-                "Lời mời kết bạn bạn gửi trong phiên này sẽ hiện ở đây"
+                "Chưa có lời mời kết bạn nào đang chờ"
             }
         }
         div { class: "grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3", "data-testid": "sent-requests",

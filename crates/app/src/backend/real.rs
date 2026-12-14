@@ -1050,6 +1050,10 @@ impl Backend for RealBackend {
         self.run_core(move |core| async move { core.reject_friend_request(&user_id).await })
     }
 
+    fn sent_friend_requests(&self) -> BoxFut<'_, BResult<Vec<User>>> {
+        self.run_core(|core| async move { core.sent_friend_requests().await })
+    }
+
     fn undo_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
         let user_id = user_id.to_owned();
         self.run_core(move |core| async move { core.undo_friend_request(&user_id).await })

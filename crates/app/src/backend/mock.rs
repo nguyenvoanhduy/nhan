@@ -1791,6 +1791,14 @@ impl Backend for MockBackend {
         )
     }
 
+    fn sent_friend_requests(&self) -> BoxFut<'_, BResult<Vec<User>>> {
+        let inner = self.inner.clone();
+        Box::pin(async move {
+            let ids = inner.sent_requests.borrow().clone();
+            Ok(ids.iter().rev().filter_map(|id| inner.user(id)).collect())
+        })
+    }
+
     fn undo_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
         Box::pin(self.inner.clone().undo_friend_request(user_id.to_string()))
     }

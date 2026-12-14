@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use shared::model::{
     Content, GroupInvite, GroupLinkInfo, LinkPreview, Message, MuteFor, NewReminder, QuickMessage,
-    ReminderItem, ThreadKind,
+    ReminderItem, ThreadKind, User,
 };
 use time::{OffsetDateTime, UtcOffset};
 use zproto::Zalo;
@@ -673,6 +673,39 @@ impl Core {
         zalo.undo_friend_request(user_id).await?;
         self.emit(AppEvent::ContactsChanged);
         Ok(())
+    }
+
+    /// Lời mời kết bạn mình đã gửi và đang chờ (`getSentFriendRequest`), mới nhất trước.
+    pub async fn sent_friend_requests(&self) -> Result<Vec<User>> {
+        let zalo = self.zalo()?;
+        let sent = zalo.get_sent_friend_requests().await?;
+        let mut items: Vec<(i64, User)> = sent
+            .into_iter()
+            .map(|(key, r)| {
+                let id = if r.user_id.is_empty() { key } else { r.user_id };
+                let known = self.user(&id).ok().flatten();
+                let name = r
+                    .display_name
+                    .filter(|n| !n.trim().is_empty())
+                    .or(r.zalo_name.filter(|n| !n.trim().is_empty()))
+                    .or_else(|| known.as_ref().map(|u| u.display_name.clone()))
+                    .unwrap_or_else(|| id.clone());
+                let time = r.f_req_info.and_then(|i| i.time).unwrap_or(0);
+                let user = User {
+                    display_name: name,
+                    avatar_url: r
+                        .avatar
+                        .filter(|a| !a.is_empty())
+                        .or_else(|| known.as_ref().and_then(|u| u.avatar_url.clone())),
+                    phone: known.as_ref().and_then(|u| u.phone.clone()),
+                    is_friend: false,
+                    id,
+                };
+                (time, user)
+            })
+            .collect();
+        items.sort_by_key(|item| std::cmp::Reverse(item.0));
+        Ok(items.into_iter().map(|(_, u)| u).collect())
     }
 
     // ============================================================ nhắc hẹn
