@@ -44,6 +44,53 @@ fn silence(n: &mut notify_rust::Notification) {
 /// Ảnh PNG của biểu tượng ứng dụng (khay hệ thống, cửa sổ).
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
+/// AppUserModelID của Nhắn (trùng `bundle.identifier` trong Dioxus.toml).
+#[cfg(target_os = "windows")]
+const APP_ID: &str = "io.github.nhan";
+
+/// AUMID đã đăng ký được chưa — nếu chưa, thông báo dùng AUMID của PowerShell (mặc định notify-rust).
+#[cfg(target_os = "windows")]
+static APP_ID_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Windows: đăng ký AUMID cho app không đóng gói MSIX để toast hiện banner với tên "Nhắn" và
+/// icon riêng (thay vì "Windows PowerShell"). Ghi `HKCU\Software\Classes\AppUserModelId\<id>`
+/// (`DisplayName`, `IconUri` → `%LOCALAPPDATA%\Nhan\icon.png`) — chỉ khoá của người dùng hiện
+/// tại, không cần quyền quản trị — rồi gắn AUMID cho tiến trình. Gọi một lần lúc khởi động.
+#[cfg(target_os = "windows")]
+pub fn register_app_id() {
+    let res = (|| -> std::result::Result<(), String> {
+        let base = std::env::var_os("LOCALAPPDATA").ok_or("thiếu LOCALAPPDATA")?;
+        let dir = std::path::PathBuf::from(base).join("Nhan");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let icon = dir.join("icon.png");
+        if std::fs::read(&icon).ok().as_deref() != Some(ICON_PNG) {
+            std::fs::write(&icon, ICON_PNG).map_err(|e| e.to_string())?;
+        }
+        let key = windows_registry::CURRENT_USER
+            .create(format!("Software\\Classes\\AppUserModelId\\{APP_ID}"))
+            .map_err(|e| e.to_string())?;
+        key.set_string("DisplayName", "Nhắn")
+            .map_err(|e| e.to_string())?;
+        key.set_string("IconUri", icon.to_string_lossy())
+            .map_err(|e| e.to_string())?;
+        let wide: Vec<u16> = APP_ID.encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: `wide` là chuỗi UTF-16 kết thúc bằng 0, sống tới hết lời gọi.
+        let hr = unsafe {
+            windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(wide.as_ptr())
+        };
+        if hr < 0 {
+            return Err(format!(
+                "SetCurrentProcessExplicitAppUserModelID: 0x{hr:08x}"
+            ));
+        }
+        Ok(())
+    })();
+    match res {
+        Ok(()) => APP_ID_READY.store(true, std::sync::atomic::Ordering::Relaxed),
+        Err(e) => log_notify_error(&format!("đăng ký AUMID: {e}")),
+    }
+}
+
 /// Tin cũ hơn thế này (đồng bộ lịch sử sau khi kết nối lại) thì không báo.
 const MAX_AGE_SECS: i64 = 120;
 /// Cùng một hội thoại: tối đa một thông báo mỗi khoảng này (tránh dồn dập khi nhóm sôi nổi).
@@ -152,6 +199,10 @@ pub fn notify_incoming(backend: &SharedBackend, ui: Ui, m: &Message) {
     std::thread::spawn(move || {
         let mut n = notify_rust::Notification::new();
         n.appname("Nhắn").summary(&title).body(&body);
+        #[cfg(target_os = "windows")]
+        if APP_ID_READY.load(std::sync::atomic::Ordering::Relaxed) {
+            n.app_id(APP_ID);
+        }
         if sound {
             n.sound_name(SOUND);
         } else {

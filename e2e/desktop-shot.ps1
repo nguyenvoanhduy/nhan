@@ -19,8 +19,8 @@ public class NhanWin {
 }
 "@
 $root = Split-Path $PSScriptRoot -Parent
-$dir = Join-Path $root "target\dx\app\debug\windows\app"
-$p = Start-Process (Join-Path $dir "app.exe") -WorkingDirectory $dir -PassThru
+$dir = Join-Path $root "target\dx\nhan\debug\windows\app"
+$p = Start-Process (Join-Path $dir "nhan.exe") -WorkingDirectory $dir -PassThru
 try {
   $h = [IntPtr]::Zero
   for ($i = 0; $i -lt 40; $i++) {

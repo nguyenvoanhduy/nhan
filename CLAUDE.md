@@ -24,6 +24,9 @@ Kế hoạch & checklist: `PLAN.md` — luôn làm mục chưa tick đầu tiên
 - Ổ C và E rất chật. `dx` từng khiến rustup tự cài `nightly-x86_64-pc-windows-gnu` (~1,6 GB) — đã
   `rustup set auto-install disable`; nếu dx đòi nightly thì KHÔNG cài. `target/` dễ phình > 15 GB: kiểm
   `Get-PSDrive C,E` trước build lớn, E < 3 GB thì xoá `target/debug`. Đầy ổ từng làm hỏng file toolchain.
+- Đóng gói Windows: `cd crates/app; dx bundle --platform desktop --release --package-types nsis --out-dir ..\..\target\bundle-out`
+  → `Nhan_<ver>_x64-setup.exe` (~10 MB; WebView2 bootstrapper nhúng). File chạy tên `nhan.exe` (`[[bin]]` trong
+  `crates/app/Cargo.toml`); bản dev ở `target\dx\nhan\debug\windows\app\nhan.exe`. Phát hành: đẩy tag `v*` → `.github/workflows/release.yml`.
 - Sinh lại test vector: `cd tools/vectors; npm install --ignore-scripts; node gen.mjs`.
 - Logo/icon: `cd tools/brand; node build.mjs`.
 

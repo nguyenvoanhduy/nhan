@@ -19,6 +19,8 @@ fn main() {
     #[cfg(feature = "desktop")]
     {
         use dioxus::desktop::{Config, LogicalSize, WindowBuilder, icon_from_memory};
+        #[cfg(target_os = "windows")]
+        desktop::register_app_id();
         let window = WindowBuilder::new()
             .with_title("Nhắn")
             .with_window_icon(icon_from_memory(desktop::ICON_PNG).ok())

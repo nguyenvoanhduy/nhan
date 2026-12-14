@@ -20,3 +20,11 @@ icon = [
   "../../assets/brand/png/icon-512.png",
   "../../assets/brand/icon.ico",
 ]
+
+[bundle.windows]
+# Windows 11 có sẵn WebView2; máy thiếu thì bộ cài chạy bootstrapper nhúng (~2 MB) để tải về.
+# (Mặc định của dx là nhúng cả bộ cài offline ~180 MB.)
+webview_install_mode = { EmbedBootstrapper = { silent = true } }
+
+[bundle.windows.nsis]
+installer_icon = "../../assets/brand/icon.ico"

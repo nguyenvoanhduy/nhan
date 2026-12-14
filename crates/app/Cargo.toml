@@ -4,6 +4,11 @@ edition.workspace = true
 version.workspace = true
 license.workspace = true
 
+# Tên file chạy / tên sản phẩm trong bộ cài (dx lấy theo tên binary): "nhan" → "Nhan".
+[[bin]]
+name = "nhan"
+path = "src/main.rs"
+
 [dependencies]
 dioxus = { version = "0.7", features = ["router"] }
 shared.workspace = true
@@ -16,6 +21,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 # Thông báo hệ thống cho tin mới (chỉ desktop).
 notify-rust = { version = "4.11", optional = true }
 
+[target.'cfg(windows)'.dependencies]
+# Đăng ký AUMID cho thông báo Windows (chỉ dùng khi bật feature `desktop`; đã có sẵn trong cây phụ thuộc).
+windows-registry = { version = "0.101", optional = true }
+windows-sys = { version = "0.61", features = ["Win32_UI_Shell"], optional = true }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # OffsetDateTime::now_utc trên trình duyệt
 time = { workspace = true, features = ["wasm-bindgen"] }
@@ -25,4 +35,11 @@ default = ["web"]
 # Bản web: chỉ để phát triển giao diện với MockBackend (dữ liệu giả).
 web = ["dioxus/web"]
 # Bản desktop: RealBackend nối nhan-core (Zalo thật).
-desktop = ["dioxus/desktop", "dep:nhan-core", "dep:tokio", "dep:notify-rust"]
+desktop = [
+  "dioxus/desktop",
+  "dep:nhan-core",
+  "dep:tokio",
+  "dep:notify-rust",
+  "dep:windows-registry",
+  "dep:windows-sys",
+]
