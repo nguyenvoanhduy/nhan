@@ -267,6 +267,7 @@ fn photo(kind: &str, c: &Value) -> Content {
         .or_else(|| thumb.clone());
     match url {
         Some(url) => Content::Image {
+            group_layout_id: None,
             url,
             thumb_url: thumb,
             width: u32_field(&params, &["width"]).or_else(|| u32_field(c, &["width"])),
@@ -316,6 +317,8 @@ fn video(kind: &str, c: &Value) -> Content {
     let params = params_of(c);
     match str_field(c, "href").or_else(|| str_field(&params, "videoUrl")) {
         Some(url) => Content::Video {
+            height: None,
+            width: None,
             url,
             thumb_url: str_field(c, "thumb").or_else(|| str_field(&params, "thumbUrl")),
             duration_ms: num_field(&params, "duration").or_else(|| num_field(c, "duration")),
@@ -620,6 +623,9 @@ pub fn mentions_from_raw(raw: &[RawMention]) -> Vec<Mention> {
 pub fn message_from_raw(raw: &RawMessage, kind: ThreadType, own_uid: &str) -> Message {
     let is_self = raw.is_self(own_uid);
     Message {
+        styles: Vec::new(),
+        ttl_ms: None,
+        urgency: Default::default(),
         id: raw.msg_id.clone(),
         client_id: raw.cli_msg_id.clone(),
         thread_id: raw.thread_id(kind, own_uid).to_owned(),

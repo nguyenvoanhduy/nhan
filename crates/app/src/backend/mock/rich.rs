@@ -86,6 +86,7 @@ impl Inner {
             .map(|(i, f)| {
                 let (width, height) = image_size(&f.bytes).unzip();
                 let content = Content::Image {
+                    group_layout_id: None,
                     url: String::new(),
                     thumb_url: None,
                     width,
@@ -107,6 +108,7 @@ impl Inner {
             }
             let (width, height) = image_size(&f.bytes).unzip();
             let content = Content::Image {
+                group_layout_id: None,
                 url: uploaded_url(f, "image/jpeg"),
                 thumb_url: None,
                 width,
@@ -147,6 +149,8 @@ impl Inner {
             &thread_id,
             kind,
             Content::Video {
+                height: None,
+                width: None,
                 url: String::new(),
                 thumb_url: thumb_url.clone(),
                 duration_ms: Some(duration_ms),
@@ -164,6 +168,8 @@ impl Inner {
             ));
         }
         let content = Content::Video {
+            height: None,
+            width: None,
             url: uploaded_url(&video, "video/mp4"),
             thumb_url,
             duration_ms: Some(duration_ms),

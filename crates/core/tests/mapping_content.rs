@@ -40,6 +40,7 @@ fn photo() {
     assert_eq!(
         content_from_raw("chat.photo", &c),
         Content::Image {
+            group_layout_id: None,
             url: "https://photo.example.invalid/jpg/abc.jpg".into(),
             thumb_url: Some("https://photo.example.invalid/thumb/abc.jpg".into()),
             width: Some(1280),
@@ -52,6 +53,7 @@ fn photo() {
     assert_eq!(
         content_from_raw("chat.photo", &c),
         Content::Image {
+            group_layout_id: None,
             url: "https://photo.example.invalid/hd/x.jpg".into(),
             thumb_url: None,
             width: Some(640),
@@ -112,6 +114,8 @@ fn video_voice_gif() {
     assert_eq!(
         content_from_raw("chat.video.msg", &c),
         Content::Video {
+            height: None,
+            width: None,
             url: "https://video.example.invalid/v.mp4".into(),
             thumb_url: Some("https://video.example.invalid/v.jpg".into()),
             duration_ms: Some(15500),
@@ -280,6 +284,7 @@ fn previews() {
         (Content::Text { text: "  ".into() }, label::MESSAGE),
         (
             Content::Image {
+                group_layout_id: None,
                 url: "u".into(),
                 thumb_url: None,
                 width: None,
@@ -298,6 +303,8 @@ fn previews() {
         ),
         (
             Content::Video {
+                height: None,
+                width: None,
                 url: "u".into(),
                 thumb_url: None,
                 duration_ms: None,

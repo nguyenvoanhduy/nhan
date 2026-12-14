@@ -128,6 +128,7 @@ impl Core {
             let client_ms = self.next_client_ms();
             let (w, h) = f.image.unwrap_or_default();
             let content = Content::Image {
+                group_layout_id: None,
                 url: String::new(),
                 thumb_url: None,
                 width: Some(w),
@@ -259,6 +260,8 @@ impl Core {
             &uid,
             client_ms,
             Content::Video {
+                height: None,
+                width: None,
                 url: String::new(),
                 thumb_url: None,
                 duration_ms: (duration_ms > 0).then_some(duration_ms),
@@ -339,11 +342,14 @@ impl Core {
             thumb_url,
             duration_ms,
             caption,
+            ..
         } = pending.content.clone()
         else {
             return Ok(());
         };
         let content = Content::Video {
+            height: None,
+            width: None,
             url: url.map_or(old_url, str::to_owned),
             thumb_url: thumb.map(str::to_owned).or(thumb_url),
             duration_ms,

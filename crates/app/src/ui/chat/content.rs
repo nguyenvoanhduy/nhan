@@ -132,6 +132,7 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
             width,
             height,
             caption,
+            ..
         } => {
             let (w, h) = fit(width, height);
             let src = media_src(
@@ -280,6 +281,7 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
             thumb_url,
             duration_ms,
             caption,
+            ..
         } => rsx! {
             VideoCard {
                 msg_id: msg.id.clone(),

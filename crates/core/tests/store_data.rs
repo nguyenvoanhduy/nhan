@@ -37,6 +37,9 @@ fn group(id: &str, name: &str) -> Group {
 
 fn msg(id: &str, thread: &str, kind: ThreadKind, sender: &str, text: &str, ms: i64) -> Message {
     Message {
+        styles: Vec::new(),
+        ttl_ms: None,
+        urgency: Default::default(),
         id: id.into(),
         client_id: format!("c{id}"),
         thread_id: thread.into(),

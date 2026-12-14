@@ -14,6 +14,9 @@ fn ts(ms: i64) -> Timestamp {
 
 fn msg(id: &str, thread: &str, sender: &str, text: &str, ms: i64) -> Message {
     Message {
+        styles: Vec::new(),
+        ttl_ms: None,
+        urgency: Default::default(),
         id: id.into(),
         client_id: format!("c{id}"),
         thread_id: thread.into(),
@@ -112,6 +115,7 @@ fn roundtrip_every_content_kind() {
     let contents = vec![
         Content::Text { text: "".into() },
         Content::Image {
+            group_layout_id: None,
             url: "https://example.invalid/i.jpg".into(),
             thumb_url: Some("https://example.invalid/t.jpg".into()),
             width: Some(640),
@@ -129,6 +133,8 @@ fn roundtrip_every_content_kind() {
             url: None,
         },
         Content::Video {
+            height: None,
+            width: None,
             url: "https://example.invalid/v.mp4".into(),
             thumb_url: None,
             duration_ms: Some(9_000),

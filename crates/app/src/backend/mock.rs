@@ -224,6 +224,7 @@ impl Inner {
         };
         self.threads.borrow_mut().push(Thread {
             conv: Conversation {
+                flags: Default::default(),
                 id: u.id,
                 kind: ThreadKind::User,
                 title: u.display_name,
@@ -242,6 +243,9 @@ impl Inner {
     fn system_msg(&self, thread_id: &str, kind: ThreadKind, text: String) {
         let n = self.next();
         let msg = Message {
+            styles: Vec::new(),
+            ttl_ms: None,
+            urgency: Default::default(),
             id: format!("s{n}"),
             client_id: format!("cs{n}"),
             thread_id: thread_id.to_string(),
@@ -394,6 +398,9 @@ impl Inner {
         }
         let n = self.next();
         let pending = Message {
+            styles: Vec::new(),
+            ttl_ms: None,
+            urgency: Default::default(),
             id: format!("local-{n}"),
             client_id: format!("cl{n}"),
             thread_id: thread_id.to_string(),
@@ -470,6 +477,9 @@ impl Inner {
         });
         sleep(2200).await;
         let msg = Message {
+            styles: Vec::new(),
+            ttl_ms: None,
+            urgency: Default::default(),
             id: format!("r{n}"),
             client_id: format!("cr{n}"),
             thread_id: thread_id.clone(),
@@ -1115,6 +1125,7 @@ impl Backend for MockBackend {
             });
             inner.threads.borrow_mut().push(Thread {
                 conv: Conversation {
+                    flags: Default::default(),
                     id: id.clone(),
                     kind: ThreadKind::Group,
                     title,
@@ -1332,6 +1343,9 @@ impl Backend for MockBackend {
                 }
                 let n = inner.next();
                 let m = Message {
+                    styles: Vec::new(),
+                    ttl_ms: None,
+                    urgency: Default::default(),
                     id: format!("f{n}"),
                     client_id: format!("cf{n}"),
                     thread_id: target,
@@ -1646,6 +1660,7 @@ fn file_content(f: &OutgoingFile, uploaded: bool) -> Content {
     if photo && inline {
         let (width, height) = image_size(&f.bytes).unzip();
         Content::Image {
+            group_layout_id: None,
             url,
             thumb_url: None,
             width,

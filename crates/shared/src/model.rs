@@ -97,6 +97,25 @@ pub struct Conversation {
     /// Lần hoạt động gần nhất (tin cuối hoặc cập nhật từ máy chủ).
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub last_activity: Option<Timestamp>,
+    /// Lưu trữ / ẩn / đánh dấu chưa đọc / tin tự xoá / tắt thông báo có hạn (Phase 6.7).
+    #[serde(default)]
+    pub flags: ConvFlags,
+}
+
+/// Trạng thái phụ của hội thoại (Phase 6.7).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConvFlags {
+    /// Đã lưu trữ (`updateArchivedChatList`) — không hiện trong danh sách chính.
+    pub archived: bool,
+    /// Ẩn trò chuyện (`setHiddenConversations`) — chỉ hiện khi nhập đúng mã PIN.
+    pub hidden: bool,
+    /// Đánh dấu chưa đọc (`addUnreadMark`).
+    pub marked_unread: bool,
+    /// Tin tự xoá sau (ms): 1 ngày / 7 ngày / 14 ngày; `None` = tắt.
+    pub auto_delete_ms: Option<u64>,
+    /// Tắt thông báo tới thời điểm này (`None` + `muted` = mãi mãi).
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub muted_until: Option<Timestamp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -112,6 +131,9 @@ pub enum Content {
         height: Option<u32>,
         #[serde(default)]
         caption: Option<String>,
+        /// Id album (`groupLayoutId`) nếu ảnh thuộc một album.
+        #[serde(default)]
+        group_layout_id: Option<String>,
     },
     File {
         url: String,
@@ -129,6 +151,10 @@ pub enum Content {
         duration_ms: Option<u64>,
         #[serde(default)]
         caption: Option<String>,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
     },
     Voice {
         url: String,
@@ -328,6 +354,15 @@ pub struct Message {
     pub status: SendStatus,
     #[serde(with = "time::serde::rfc3339")]
     pub sent_at: Timestamp,
+    /// Kiểu chữ (đậm, nghiêng, màu...) theo vị trí UTF-16 trong chữ của tin (Phase 6.7).
+    #[serde(default)]
+    pub styles: Vec<TextStyle>,
+    /// Mức độ: thường / quan trọng / khẩn cấp.
+    #[serde(default)]
+    pub urgency: Urgency,
+    /// Tin tự huỷ sau khi gửi (ms), nếu có.
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
 }
 
 #[cfg(test)]
@@ -453,4 +488,140 @@ pub struct Label {
     pub color: String,
     pub emoji: Option<String>,
     pub thread_ids: Vec<ThreadId>,
+}
+
+// ---------------------------------------------------------------- Phase 6.7
+
+/// Kiểu chữ Zalo (`styles[].st`): b, i, u, s, c_db342e, c_f27806, c_f7b503, c_15a85f, f_13, f_18,
+/// lst_1, lst_2, ind_<n>.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StyleKind {
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Small,
+    Big,
+    UnorderedList,
+    OrderedList,
+    /// Thụt lề `n` mức.
+    Indent(u8),
+}
+
+/// Một đoạn kiểu chữ: `[start, start + len)` theo đơn vị UTF-16 (như Zalo).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextStyle {
+    pub start: u32,
+    pub len: u32,
+    pub kind: StyleKind,
+}
+
+/// Mức độ tin (`urgency`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Urgency {
+    #[default]
+    Normal,
+    Important,
+    Urgent,
+}
+
+/// Tuỳ chọn gửi tin chữ nâng cao.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SendOptions {
+    pub styles: Vec<TextStyle>,
+    pub urgency: Urgency,
+    /// Tin tự huỷ sau (ms); `None` = không.
+    pub ttl_ms: Option<u64>,
+}
+
+/// Tắt thông báo trong bao lâu (`setMute`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MuteFor {
+    OneHour,
+    FourHours,
+    /// Tới 8 giờ sáng hôm sau.
+    Until8Am,
+    Forever,
+}
+
+/// Tin nhắn nhanh (`getQuickMessageList`): gõ "/keyword" để chèn `text`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuickMessage {
+    pub id: i64,
+    pub keyword: String,
+    pub text: String,
+}
+
+/// Xem trước link (`parseLink`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkPreview {
+    pub url: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub thumb_url: Option<String>,
+    /// Tên miền / trang hiển thị.
+    pub site: Option<String>,
+}
+
+/// Lời mời vào nhóm đang chờ (`getGroupInviteBoxList`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GroupInvite {
+    pub group_id: ThreadId,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub member_count: u32,
+    pub inviter: Option<User>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub invited_at: Option<Timestamp>,
+}
+
+/// Thông tin nhóm xem trước từ link mời (`getGroupLinkInfo`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupLinkInfo {
+    pub group_id: ThreadId,
+    pub name: String,
+    pub avatar_url: Option<String>,
+    pub member_count: u32,
+    /// Mình đã ở trong nhóm.
+    pub already_member: bool,
+    /// Vào nhóm cần trưởng/phó duyệt.
+    pub needs_approval: bool,
+}
+
+/// Lặp lại nhắc hẹn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReminderRepeat {
+    #[default]
+    None,
+    Daily,
+    Weekly,
+    Monthly,
+}
+
+/// Một nhắc hẹn của hội thoại (`getListReminder`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReminderItem {
+    pub id: String,
+    pub title: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: Timestamp,
+    pub repeat: ReminderRepeat,
+    pub creator_id: Option<UserId>,
+}
+
+/// Tham số tạo nhắc hẹn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewReminder {
+    pub title: String,
+    #[serde(with = "time::serde::rfc3339")]
+    pub at: Timestamp,
+    pub repeat: ReminderRepeat,
 }

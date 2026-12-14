@@ -15,8 +15,9 @@ use futures_channel::mpsc::UnboundedReceiver;
 use shared::Timestamp;
 pub use shared::event::{AppEvent, ConnectionState};
 use shared::model::{
-    BoardItem, Conversation, FoundUser, FriendRequest, Gender, Group, GroupSettings, Label,
-    Mention, Message, MessageId, NewPoll, OutgoingFile, PollDetail, Settings, StickerInfo,
+    BoardItem, Conversation, FoundUser, FriendRequest, Gender, Group, GroupInvite, GroupLinkInfo,
+    GroupSettings, Label, LinkPreview, Mention, Message, MessageId, MuteFor, NewPoll, NewReminder,
+    OutgoingFile, PollDetail, QuickMessage, ReminderItem, SendOptions, Settings, StickerInfo,
     ThreadKind, User, UserProfile,
 };
 
@@ -67,6 +68,7 @@ impl From<&Message> for Cursor {
     }
 }
 
+#[allow(dead_code)] // TẠM (Phase 6.7): bỏ khi UI dùng hết
 pub trait Backend {
     /// Kênh sự kiện mới cho một người nghe.
     fn events(&self) -> UnboundedReceiver<AppEvent>;
@@ -496,6 +498,189 @@ pub trait Backend {
         options: Vec<String>,
     ) -> BoxFut<'_, BResult<PollDetail>> {
         let _ = (poll_id, options);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+
+    // ---------------------------------------------------------------- Phase 6.7: tiện ích hội thoại
+
+    /// Gửi tin chữ kèm kiểu chữ / mức độ / tự huỷ (`opts`); còn lại như `send_message`.
+    fn send_message_with(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        text: &str,
+        quote: Option<Message>,
+        mentions: Vec<Mention>,
+        opts: SendOptions,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let _ = opts;
+        self.send_message(thread_id, kind, text, quote, mentions)
+    }
+    /// Xoá toàn bộ hội thoại ở phía mình (`deleteChat`) — biến khỏi danh sách.
+    fn delete_conversation(&self, thread_id: &str, kind: ThreadKind) -> BoxFut<'_, BResult<()>> {
+        let _ = (thread_id, kind);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Đánh dấu / bỏ đánh dấu chưa đọc.
+    fn set_marked_unread(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        marked: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (thread_id, kind, marked);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Lưu trữ / bỏ lưu trữ hội thoại.
+    fn set_archived(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        archived: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (thread_id, kind, archived);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Ẩn / bỏ ẩn hội thoại (cần đã đặt mã PIN).
+    fn set_hidden(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        hidden: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (thread_id, kind, hidden);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Đã đặt mã PIN cho trò chuyện ẩn chưa.
+    fn hidden_pin_set(&self) -> bool {
+        false
+    }
+    /// Đặt / đổi mã PIN 4 số cho trò chuyện ẩn.
+    fn set_hidden_pin(&self, pin: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = pin;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Xoá mã PIN (mọi hội thoại ẩn hiện lại).
+    fn reset_hidden_pin(&self) -> BoxFut<'_, BResult<()>> {
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Kiểm tra mã PIN (đúng → UI hiện các hội thoại ẩn tới khi khoá lại).
+    fn verify_hidden_pin(&self, pin: &str) -> bool {
+        let _ = pin;
+        false
+    }
+    /// Tin tự xoá: `ttl_ms` = 1 / 7 / 14 ngày; `None` = tắt.
+    fn set_auto_delete(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        ttl_ms: Option<u64>,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (thread_id, kind, ttl_ms);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Tắt thông báo trong một khoảng (bật lại bằng `set_muted(.., false)`).
+    fn mute_for(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        duration: MuteFor,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (thread_id, kind, duration);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+
+    /// Tin nhắn nhanh (cache; đồng bộ lúc `sync`).
+    fn quick_messages(&self) -> Vec<QuickMessage> {
+        Vec::new()
+    }
+    /// Thêm (`id = None`) hoặc sửa tin nhắn nhanh.
+    fn save_quick_message(
+        &self,
+        id: Option<i64>,
+        keyword: &str,
+        text: &str,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (id, keyword, text);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    fn remove_quick_message(&self, id: i64) -> BoxFut<'_, BResult<()>> {
+        let _ = id;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+
+    /// Xem trước link (khi soạn tin có URL). `None` = không có thông tin.
+    fn link_preview(&self, url: &str) -> BoxFut<'_, BResult<Option<LinkPreview>>> {
+        let _ = url;
+        Box::pin(async { Ok(None) })
+    }
+    /// Gửi link dạng thẻ xem trước (`sendLink`), kèm lời nhắn tuỳ chọn.
+    fn send_link(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        url: &str,
+        text: Option<String>,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let _ = (thread_id, kind, url, text);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+
+    /// Lời mời vào nhóm đang chờ mình trả lời.
+    fn group_invites(&self) -> BoxFut<'_, BResult<Vec<GroupInvite>>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Đồng ý (`accept`) / từ chối lời mời vào nhóm.
+    fn respond_group_invite(&self, group_id: &str, accept: bool) -> BoxFut<'_, BResult<()>> {
+        let _ = (group_id, accept);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Xem trước nhóm từ link mời (zalo.me/g/...).
+    fn group_link_info(&self, link: &str) -> BoxFut<'_, BResult<GroupLinkInfo>> {
+        let _ = link;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Vào nhóm bằng link; `Ok(true)` = đã vào, `Ok(false)` = đã gửi yêu cầu chờ duyệt.
+    fn join_group_link(&self, link: &str) -> BoxFut<'_, BResult<bool>> {
+        let _ = link;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Từ chối lời mời kết bạn.
+    fn reject_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = user_id;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Thu hồi lời mời kết bạn mình đã gửi.
+    fn undo_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = user_id;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+
+    /// Nhắc hẹn của hội thoại (sắp tới trước).
+    fn reminders(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+    ) -> BoxFut<'_, BResult<Vec<ReminderItem>>> {
+        let _ = (thread_id, kind);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    fn create_reminder(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        reminder: NewReminder,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (thread_id, kind, reminder);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    fn remove_reminder(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        reminder_id: &str,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (thread_id, kind, reminder_id);
         Box::pin(async { Err("chưa hỗ trợ".into()) })
     }
 

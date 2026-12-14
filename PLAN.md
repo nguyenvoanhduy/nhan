@@ -187,6 +187,14 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 - Kết luận nghiên cứu: không có cách chỉ-đọc lấy lịch sử 1-1 cũ (protocol-notes §7.6) → không làm
 - Chưa có: nhóm album chính xác (đang đoán theo thời gian), video dọc bị cắt 16:9
 
+### Phase 6.7 — Tiện ích hội thoại
+- [ ] Định dạng chữ (đậm, nghiêng, gạch, màu, cỡ, danh sách), tin quan trọng/khẩn cấp, tin tự huỷ
+- [ ] Xoá hội thoại, đánh dấu chưa đọc, lưu trữ, ẩn trò chuyện bằng mã PIN, tin tự xoá (1/7/14 ngày), tắt thông báo có thời hạn
+- [ ] Tin nhắn nhanh ("/từ khoá"), xem trước link khi soạn + gửi thẻ link
+- [ ] Lời mời vào nhóm, vào nhóm qua link; từ chối / thu hồi lời mời kết bạn
+- [ ] Nhắc hẹn (tạo, xem, xoá); album nhận diện chính xác (`groupLayoutId`); video dọc đúng tỉ lệ
+- **DoD:** người dùng thử các luồng trên với tài khoản phụ trên app desktop
+
 ### Phase 7 — Đóng gói & phát hành
 - [ ] `dx bundle` Windows (NSIS/MSI) · macOS (DMG) · Linux (AppImage/deb) với icon Nhắn
 - [ ] GitHub Actions: CI 3 OS; release theo tag kèm `SHA256SUMS`

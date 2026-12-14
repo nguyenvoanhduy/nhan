@@ -222,6 +222,7 @@ mod tests {
         );
         assert_eq!(
             searchable_text(&Content::Image {
+                group_layout_id: None,
                 url: "https://example.invalid/i".into(),
                 thumb_url: None,
                 width: None,

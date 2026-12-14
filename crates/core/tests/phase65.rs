@@ -339,6 +339,9 @@ fn group(settings: Option<GroupSettings>) -> Group {
 
 fn msg(id: &str, thread: &str, kind: ThreadKind, content: Content) -> Message {
     Message {
+        styles: Vec::new(),
+        ttl_ms: None,
+        urgency: Default::default(),
         id: id.into(),
         client_id: format!("c{id}"),
         thread_id: thread.into(),

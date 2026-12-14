@@ -879,6 +879,7 @@ impl Core {
             let client_ms = self.next_client_ms();
             let content = match f.image {
                 Some((w, h)) => Content::Image {
+                    group_layout_id: None,
                     url: String::new(),
                     thumb_url: None,
                     width: Some(w),
@@ -957,6 +958,7 @@ impl Core {
             _ => None,
         };
         let content = Content::Image {
+            group_layout_id: None,
             url,
             thumb_url: Some(img.thumb_url.clone()).filter(|t| !t.is_empty()),
             width: Some(img.width),
@@ -1747,6 +1749,9 @@ fn pending_message(
 ) -> Message {
     let client_id = client_ms.to_string();
     Message {
+        styles: Vec::new(),
+        ttl_ms: None,
+        urgency: Default::default(),
         id: local_message_id(&client_id),
         client_id,
         thread_id: thread_id.to_owned(),

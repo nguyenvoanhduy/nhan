@@ -260,6 +260,9 @@ impl B {
     fn at(&mut self, from: &str, mins_ago: i64, content: Content) -> &mut Message {
         let id = format!("{}-{}", self.thread, self.msgs.len() + 1);
         self.msgs.push(Message {
+            styles: Vec::new(),
+            ttl_ms: None,
+            urgency: Default::default(),
             client_id: format!("c{id}"),
             id,
             thread_id: self.thread.clone(),
@@ -298,6 +301,7 @@ impl B {
             from,
             mins_ago,
             Content::Image {
+                group_layout_id: None,
                 url: photo(seed, w / 4, h / 4),
                 thumb_url: Some(photo(seed, w / 4, h / 4)),
                 width: Some(w),
@@ -345,6 +349,7 @@ fn conv(
     muted: bool,
 ) -> Conversation {
     Conversation {
+        flags: Default::default(),
         id: id.into(),
         kind,
         title: title.into(),
@@ -545,6 +550,8 @@ pub(super) fn seed(now: Timestamp) -> Seed {
         "1002",
         40,
         Content::Video {
+            height: None,
+            width: None,
             url: "https://example.com/demo.mp4".into(),
             thumb_url: Some(photo(1, 320, 180)),
             duration_ms: Some(42_000),
@@ -679,6 +686,8 @@ pub(super) fn seed(now: Timestamp) -> Seed {
         "1003",
         127,
         Content::Video {
+            height: None,
+            width: None,
             url: "https://example.com/thac-datanla.mp4".into(),
             thumb_url: Some(photo(3, 320, 180)),
             duration_ms: Some(27_000),

@@ -32,6 +32,9 @@ fn user(id: &str, name: &str, friend: bool) -> User {
 
 fn text_msg(id: &str, thread: &str, kind: ThreadKind, text: &str, ms: i64) -> Message {
     Message {
+        styles: Vec::new(),
+        ttl_ms: None,
+        urgency: Default::default(),
         id: id.into(),
         client_id: format!("c{id}"),
         thread_id: thread.into(),

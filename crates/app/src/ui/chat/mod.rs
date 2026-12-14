@@ -641,6 +641,9 @@ mod tests {
 
     fn msg(id: &str) -> Message {
         Message {
+            styles: Vec::new(),
+            ttl_ms: None,
+            urgency: Default::default(),
             id: id.into(),
             client_id: id.into(),
             thread_id: "t".into(),
@@ -662,6 +665,7 @@ mod tests {
         Message {
             sender_id: sender.into(),
             content: Content::Image {
+                group_layout_id: None,
                 url: format!("https://x/{id}.jpg"),
                 thumb_url: None,
                 width: None,

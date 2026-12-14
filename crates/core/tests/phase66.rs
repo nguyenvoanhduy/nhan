@@ -17,6 +17,7 @@ fn album_photo_is_plain_image() {
     assert_eq!(
         content_from_raw("chat.photo", &c),
         Content::Image {
+            group_layout_id: None,
             url: "https://img.example.invalid/a.jpg".into(),
             thumb_url: Some("https://img.example.invalid/a_t.jpg".into()),
             width: Some(640),
@@ -45,6 +46,8 @@ fn video_message() {
     assert_eq!(
         got,
         Content::Video {
+            height: None,
+            width: None,
             url: "https://v.example.invalid/x.mp4".into(),
             thumb_url: Some("https://v.example.invalid/x.jpg".into()),
             duration_ms: Some(5500),

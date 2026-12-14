@@ -111,6 +111,9 @@ impl MessageRow {
 
     pub(super) fn into_message(self) -> Result<Message> {
         Ok(Message {
+            styles: Vec::new(),
+            ttl_ms: None,
+            urgency: Default::default(),
             thread_kind: kind_from_str(&self.thread_kind)?,
             content: from_json(&self.content, "content")?,
             quote: self

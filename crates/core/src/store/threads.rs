@@ -119,6 +119,7 @@ impl ConversationRow {
 
     fn into_conversation(self) -> Result<Conversation> {
         Ok(Conversation {
+            flags: Default::default(),
             kind: kind_from_str(&self.kind)?,
             last_message: self.last.map(MessageRow::into_message).transpose()?,
             id: self.id,
