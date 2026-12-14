@@ -253,6 +253,7 @@ async fn leaving_group_removes_thread_messages_and_group() {
             admin_ids: vec![],
             member_ids: vec![ME.into(), "alice".into()],
             member_count: 2,
+            settings: None,
         }])?;
         s.upsert_thread_meta(&ThreadMeta::new("g1", ThreadKind::Group))?;
         s.insert_message(

@@ -397,6 +397,10 @@ pub fn preview_text(content: &Content) -> String {
             label::LINK,
             opt_non_empty(title.as_ref()).or_else(|| non_empty(url)),
         ),
+        Content::Poll { question, .. } => labeled(label::POLL, non_empty(question)),
+        Content::Contact { name, .. } => labeled(label::CARD, non_empty(name)),
+        Content::Location { title, .. } => labeled(label::LOCATION, opt_non_empty(title.as_ref())),
+        Content::Reminder { title, .. } => labeled(label::TODO, non_empty(title)),
         Content::Unsupported { summary, .. } => {
             non_empty(summary).unwrap_or_else(|| label::UNSUPPORTED.to_owned())
         }
@@ -618,6 +622,7 @@ pub fn group_from_info(g: &GroupInfo) -> Group {
         admin_ids: g.admin_ids.clone(),
         member_ids,
         member_count,
+        settings: None,
     }
 }
 

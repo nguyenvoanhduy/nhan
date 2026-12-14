@@ -285,7 +285,13 @@ pub async fn run_event_loop(backend: SharedBackend, ui: Ui) {
                     ui.reset_session();
                 }
             }
-            AppEvent::SyncStarted | AppEvent::ReactionsChanged { .. } | AppEvent::Seen { .. } => {}
+            AppEvent::SyncStarted
+            | AppEvent::ReactionsChanged { .. }
+            | AppEvent::Seen { .. }
+            | AppEvent::MediaCached { .. }
+            | AppEvent::GroupChanged { .. }
+            | AppEvent::PollChanged { .. }
+            | AppEvent::LabelsChanged => {}
         }
     }
 }

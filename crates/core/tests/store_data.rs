@@ -31,6 +31,7 @@ fn group(id: &str, name: &str) -> Group {
         admin_ids: vec!["100".into()],
         member_ids: vec!["100".into(), "101".into()],
         member_count: 2,
+        settings: None,
     }
 }
 

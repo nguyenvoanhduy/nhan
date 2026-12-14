@@ -27,6 +27,53 @@ pub struct Group {
     pub member_ids: Vec<UserId>,
     /// Tổng số thành viên (có thể lớn hơn member_ids.len() nếu chưa tải hết).
     pub member_count: u32,
+    /// Cài đặt quyền của nhóm (`setting` trong `getGroupInfo`); `None` = chưa biết.
+    #[serde(default)]
+    pub settings: Option<GroupSettings>,
+}
+
+/// Cài đặt nhóm (Zalo `updateGroupSettings`). `creator_id` = trưởng nhóm, `admin_ids` = phó nhóm.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupSettings {
+    /// `blockName`: chỉ trưởng/phó được đổi tên & ảnh nhóm.
+    pub lock_rename: bool,
+    /// `signAdminMsg`: đánh dấu tin của trưởng/phó.
+    pub sign_admin_msg: bool,
+    /// `setTopicOnly`: chỉ trưởng/phó được ghim tin / ghi chú.
+    pub admin_only_pin: bool,
+    /// `enableMsgHistory`: thành viên mới xem được tin cũ.
+    pub new_members_see_history: bool,
+    /// `joinAppr`: duyệt thành viên mới.
+    pub join_approval: bool,
+    /// `lockCreatePost`: thành viên không được tạo ghi chú, nhắc hẹn.
+    pub lock_create_note: bool,
+    /// `lockCreatePoll`: thành viên không được tạo bình chọn.
+    pub lock_create_poll: bool,
+    /// `lockSendMsg`: chỉ trưởng/phó được gửi tin.
+    pub lock_send_msg: bool,
+    /// `lockViewMember`: thành viên không xem được danh sách thành viên.
+    pub lock_view_members: bool,
+}
+
+/// Vai trò của một người trong nhóm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupRole {
+    Owner,
+    Deputy,
+    Member,
+}
+
+impl Group {
+    pub fn role_of(&self, user_id: &str) -> GroupRole {
+        if self.creator_id.as_deref() == Some(user_id) {
+            GroupRole::Owner
+        } else if self.admin_ids.iter().any(|a| a == user_id) {
+            GroupRole::Deputy
+        } else {
+            GroupRole::Member
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -96,6 +143,31 @@ pub enum Content {
         title: Option<String>,
         description: Option<String>,
         thumb_url: Option<String>,
+    },
+    /// Bình chọn trong nhóm (`group.poll`). Chi tiết / bỏ phiếu qua `Backend::poll` / `vote_poll`.
+    Poll {
+        poll_id: u64,
+        question: String,
+    },
+    /// Danh thiếp (`chat.recommended` với `action` "*.user").
+    Contact {
+        user_id: UserId,
+        name: String,
+        avatar_url: Option<String>,
+        phone: Option<String>,
+    },
+    /// Vị trí (`chat.location.new`).
+    Location {
+        lat: f64,
+        lng: f64,
+        title: Option<String>,
+        address: Option<String>,
+    },
+    /// Nhắc hẹn (`chat.todo` / nhắc hẹn nhóm): tiêu đề + thời điểm (nếu có).
+    Reminder {
+        title: String,
+        #[serde(default, with = "time::serde::rfc3339::option")]
+        at: Option<Timestamp>,
     },
     /// Tin hệ thống / loại chưa hỗ trợ: hiển thị mô tả thô.
     Unsupported {
@@ -270,4 +342,115 @@ mod tests {
         let json = serde_json::to_string(&c).unwrap();
         assert_eq!(json, r#"{"type":"text","text":"xin chào"}"#);
     }
+}
+
+// ---------------------------------------------------------------- Phase 6.5
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gender {
+    Male,
+    Female,
+    #[default]
+    Unknown,
+}
+
+/// Trang cá nhân (người khác hoặc chính mình).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UserProfile {
+    pub user: User,
+    /// Tên gợi nhớ mình đặt cho người này (`changeFriendAlias`).
+    pub alias: Option<String>,
+    pub gender: Gender,
+    /// Ngày sinh dạng "YYYY-MM-DD" (nếu người đó công khai).
+    pub dob: Option<String>,
+    /// Giới thiệu bản thân.
+    pub bio: Option<String>,
+    pub cover_url: Option<String>,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub last_online: Option<Timestamp>,
+    /// Mình đã chặn người này.
+    pub is_blocked: bool,
+    /// Mình đã gửi lời mời kết bạn, đang chờ.
+    pub request_sent: bool,
+    /// Nhóm chung (id) — có thể rỗng nếu không lấy được.
+    pub mutual_group_ids: Vec<ThreadId>,
+}
+
+/// Một lựa chọn trong bình chọn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollOption {
+    pub id: u64,
+    pub text: String,
+    pub votes: u32,
+    /// Mình đã chọn lựa chọn này.
+    pub voted: bool,
+    /// Người đã chọn (rỗng nếu bình chọn ẩn danh).
+    pub voter_ids: Vec<UserId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PollDetail {
+    pub id: u64,
+    pub group_id: ThreadId,
+    pub question: String,
+    pub options: Vec<PollOption>,
+    pub creator_id: Option<UserId>,
+    /// Cho chọn nhiều phương án.
+    pub multi_choice: bool,
+    /// Cho thành viên thêm phương án.
+    pub allow_add_option: bool,
+    pub anonymous: bool,
+    /// Đã khoá (hết hạn hoặc người tạo khoá).
+    pub closed: bool,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<Timestamp>,
+    pub total_voters: u32,
+}
+
+/// Tham số tạo bình chọn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewPoll {
+    pub question: String,
+    pub options: Vec<String>,
+    pub multi_choice: bool,
+    pub allow_add_option: bool,
+    pub anonymous: bool,
+    #[serde(default, with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<Timestamp>,
+}
+
+/// Mục trên bảng tin nhóm (`getListBoard`): tin ghim, ghi chú, bình chọn.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum BoardItem {
+    /// Tin được ghim trong nhóm.
+    PinnedMessage {
+        message_id: MessageId,
+        sender_id: UserId,
+        /// Một dòng xem trước nội dung.
+        preview: String,
+    },
+    Note {
+        id: String,
+        title: String,
+        creator_id: Option<UserId>,
+        #[serde(default, with = "time::serde::rfc3339::option")]
+        created_at: Option<Timestamp>,
+    },
+    Poll {
+        poll_id: u64,
+        question: String,
+    },
+}
+
+/// Thẻ phân loại hội thoại (`getLabels`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Label {
+    pub id: i64,
+    pub text: String,
+    /// Màu dạng "#rrggbb".
+    pub color: String,
+    pub emoji: Option<String>,
+    pub thread_ids: Vec<ThreadId>,
 }

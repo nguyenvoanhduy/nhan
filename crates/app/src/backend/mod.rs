@@ -15,8 +15,9 @@ use futures_channel::mpsc::UnboundedReceiver;
 use shared::Timestamp;
 pub use shared::event::{AppEvent, ConnectionState};
 use shared::model::{
-    Conversation, FoundUser, FriendRequest, Group, Mention, Message, MessageId, OutgoingFile,
-    Settings, StickerInfo, ThreadKind, User,
+    BoardItem, Conversation, FoundUser, FriendRequest, Gender, Group, GroupSettings, Label,
+    Mention, Message, MessageId, NewPoll, OutgoingFile, PollDetail, Settings, StickerInfo,
+    ThreadKind, User, UserProfile,
 };
 
 pub mod mock;
@@ -64,6 +65,7 @@ impl From<&Message> for Cursor {
     }
 }
 
+#[allow(dead_code)] // TẠM (Phase 6.5): bỏ khi UI dùng hết
 pub trait Backend {
     /// Kênh sự kiện mới cho một người nghe.
     fn events(&self) -> UnboundedReceiver<AppEvent>;
@@ -259,6 +261,178 @@ pub trait Backend {
     fn search_stickers(&self, keyword: &str) -> BoxFut<'_, BResult<Vec<StickerInfo>>> {
         let _ = keyword;
         Box::pin(async { Ok(Vec::new()) })
+    }
+
+    // ---------------------------------------------------------------- Phase 6.5
+    // Mặc định: đọc → rỗng / None, ghi → Err("chưa hỗ trợ"). Lỗi trả về là câu tiếng Việt.
+
+    // --- (2) Media trên máy
+
+    /// Nguồn hiển thị cho ảnh/video thumbnail `url` của Zalo: URL cục bộ nếu đã có trong cache,
+    /// không thì trả lại `url` và (bản thật) tải về cache ở nền → `AppEvent::MediaCached { url }`.
+    fn media_src(&self, url: &str) -> String {
+        url.to_owned()
+    }
+    /// Tải tệp/ảnh `url` về thư mục Tải về (Downloads) với tên `file_name` (tự thêm hậu tố nếu
+    /// trùng). Trả đường dẫn tệp đã lưu.
+    fn save_media(&self, url: &str, file_name: &str) -> BoxFut<'_, BResult<String>> {
+        let _ = (url, file_name);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Mở thư mục chứa `path` và chọn tệp đó (Explorer / Finder / trình quản lý tệp).
+    fn reveal_path(&self, path: &str) -> BResult<()> {
+        let _ = path;
+        Err("chưa hỗ trợ".into())
+    }
+
+    // --- (3) Bình chọn
+
+    /// Chi tiết bình chọn (luôn hỏi máy chủ).
+    fn poll(&self, poll_id: u64) -> BoxFut<'_, BResult<PollDetail>> {
+        let _ = poll_id;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Bỏ phiếu: `option_ids` là toàn bộ lựa chọn của mình sau khi bấm (rỗng = rút phiếu).
+    fn vote_poll(&self, poll_id: u64, option_ids: Vec<u64>) -> BoxFut<'_, BResult<PollDetail>> {
+        let _ = (poll_id, option_ids);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Tạo bình chọn trong nhóm; trả id bình chọn.
+    fn create_poll(&self, group_id: &str, poll: NewPoll) -> BoxFut<'_, BResult<u64>> {
+        let _ = (group_id, poll);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Khoá bình chọn (chỉ người tạo / trưởng-phó nhóm).
+    fn lock_poll(&self, poll_id: u64) -> BoxFut<'_, BResult<()>> {
+        let _ = poll_id;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+
+    // --- (5) Trang cá nhân
+
+    /// Trang cá nhân của `user_id` (mình hoặc người khác).
+    fn user_profile(&self, user_id: &str) -> BoxFut<'_, BResult<UserProfile>> {
+        let _ = user_id;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Huỷ kết bạn.
+    fn remove_friend(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = user_id;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Chặn / bỏ chặn nhắn tin.
+    fn set_blocked(&self, user_id: &str, blocked: bool) -> BoxFut<'_, BResult<()>> {
+        let _ = (user_id, blocked);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Đặt / xoá (None hoặc rỗng) tên gợi nhớ. Tên hiển thị khắp app đổi theo.
+    fn set_alias(&self, user_id: &str, alias: Option<String>) -> BoxFut<'_, BResult<()>> {
+        let _ = (user_id, alias);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Sửa trang cá nhân của mình (tên, ngày sinh "YYYY-MM-DD", giới tính, giới thiệu).
+    fn update_my_profile(
+        &self,
+        name: String,
+        dob: Option<String>,
+        gender: Gender,
+        bio: Option<String>,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (name, dob, gender, bio);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Đổi ảnh đại diện của mình (ảnh JPEG/PNG).
+    fn change_my_avatar(&self, image: OutgoingFile) -> BoxFut<'_, BResult<()>> {
+        let _ = image;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+
+    // --- (6) Quản trị nhóm (trưởng nhóm = `creator_id`, phó nhóm = `admin_ids`)
+
+    /// Thêm / bỏ phó nhóm (chỉ trưởng nhóm).
+    fn set_group_deputy(
+        &self,
+        group_id: &str,
+        user_id: &str,
+        deputy: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (group_id, user_id, deputy);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Chuyển quyền trưởng nhóm (mình thành thành viên thường).
+    fn transfer_group_owner(&self, group_id: &str, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = (group_id, user_id);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Cập nhật cài đặt quyền của nhóm (trưởng/phó).
+    fn update_group_settings(
+        &self,
+        group_id: &str,
+        settings: GroupSettings,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (group_id, settings);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Đổi ảnh nhóm.
+    fn change_group_avatar(&self, group_id: &str, image: OutgoingFile) -> BoxFut<'_, BResult<()>> {
+        let _ = (group_id, image);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Người đang chờ duyệt vào nhóm.
+    fn pending_members(&self, group_id: &str) -> BoxFut<'_, BResult<Vec<User>>> {
+        let _ = group_id;
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Duyệt (`approve = true`) hoặc từ chối người chờ vào nhóm.
+    fn review_pending_members(
+        &self,
+        group_id: &str,
+        user_ids: Vec<String>,
+        approve: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (group_id, user_ids, approve);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Link mời vào nhóm (`None` = đang tắt).
+    fn group_link(&self, group_id: &str) -> BoxFut<'_, BResult<Option<String>>> {
+        let _ = group_id;
+        Box::pin(async { Ok(None) })
+    }
+    /// Bật (tạo link mới) / tắt link mời; trả link khi bật.
+    fn set_group_link(&self, group_id: &str, enabled: bool) -> BoxFut<'_, BResult<Option<String>>> {
+        let _ = (group_id, enabled);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Giải tán nhóm (chỉ trưởng nhóm) — hội thoại biến khỏi danh sách như rời nhóm.
+    fn disperse_group(&self, group_id: &str) -> BoxFut<'_, BResult<()>> {
+        let _ = group_id;
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+
+    // --- (7) Bảng tin nhóm & phân loại
+
+    /// Bảng tin nhóm: tin ghim, ghi chú, bình chọn (mới nhất trước).
+    fn group_board(&self, group_id: &str) -> BoxFut<'_, BResult<Vec<BoardItem>>> {
+        let _ = group_id;
+        Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Tạo ghi chú nhóm (`pin` = ghim lên đầu hội thoại).
+    fn create_note(&self, group_id: &str, title: &str, pin: bool) -> BoxFut<'_, BResult<()>> {
+        let _ = (group_id, title, pin);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Thẻ phân loại (đọc từ cache; đồng bộ lúc `sync`).
+    fn labels(&self) -> Vec<Label> {
+        Vec::new()
+    }
+    /// Gắn hội thoại vào thẻ `label_id` (`None` = bỏ khỏi mọi thẻ). Một hội thoại ≤ 1 thẻ.
+    fn set_conversation_label(
+        &self,
+        thread_id: &str,
+        label_id: Option<i64>,
+    ) -> BoxFut<'_, BResult<()>> {
+        let _ = (thread_id, label_id);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
     }
 
     /// Chuyển tiếp tin chữ tới 1–5 hội thoại cùng loại; trả số hội thoại gửi thành công.

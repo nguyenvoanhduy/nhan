@@ -364,6 +364,7 @@ pub(super) fn seed(now: Timestamp) -> Seed {
             .unwrap_or_default(),
         member_ids: members.iter().map(|m| (*m).to_string()).collect(),
         member_count: total,
+        settings: None,
     };
     let rust_members = [ME, "1002", "1001", "1004", "1012"];
     let family = [ME, "1009", "1010", "1011"];

@@ -324,6 +324,19 @@ pub fn MessageContent(msg: Message, bare: bool, #[props(default)] time: Option<S
                 }
             }
         }
+        // TẠM (Phase 6.5): UI agent thay bằng thẻ bình chọn / danh thiếp / vị trí / nhắc hẹn.
+        Content::Poll { .. }
+        | Content::Contact { .. }
+        | Content::Location { .. }
+        | Content::Reminder { .. } => {
+            let summary = crate::ui::format::preview_text(&msg.content);
+            rsx! {
+                div { class: "flex items-center gap-1.5 text-[14px] italic text-gray-500",
+                    Icon { name: I::Info, size: 14 }
+                    "{summary}"
+                }
+            }
+        }
         Content::Unsupported { summary, .. } => rsx! {
             div { class: "flex items-center gap-1.5 text-[14px] italic text-gray-500",
                 Icon { name: I::Info, size: 14 }

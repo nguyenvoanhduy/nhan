@@ -1426,6 +1426,7 @@ impl Core {
                 admin_ids: Vec::new(),
                 member_count: u32::try_from(member_ids.len()).unwrap_or(u32::MAX),
                 member_ids,
+                settings: None,
             };
             self.with_store(|s| s.upsert_groups(std::slice::from_ref(&g)))?;
         }
@@ -1830,6 +1831,13 @@ fn raw_for_quote(m: &Message) -> RawMessage {
         } => (
             "chat.recommended",
             json!({"href": url, "title": title, "description": description, "thumb": thumb_url}),
+        ),
+        Content::Poll { .. }
+        | Content::Contact { .. }
+        | Content::Location { .. }
+        | Content::Reminder { .. } => (
+            "webchat",
+            Value::String(crate::mapping::preview_text(&m.content)),
         ),
         Content::Unsupported { summary, .. } => ("webchat", Value::String(summary.clone())),
     };

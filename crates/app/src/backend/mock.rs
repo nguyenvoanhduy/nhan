@@ -1061,6 +1061,7 @@ impl Backend for MockBackend {
                 admin_ids: vec![ME.into()],
                 member_count: member_ids.len() as u32,
                 member_ids,
+                settings: None,
             });
             inner.threads.borrow_mut().push(Thread {
                 conv: Conversation {

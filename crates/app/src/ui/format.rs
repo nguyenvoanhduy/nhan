@@ -16,6 +16,13 @@ pub fn preview_text(content: &Content) -> String {
         Content::Voice { .. } => "[Tin nhắn thoại]".into(),
         Content::Gif { .. } => "[GIF]".into(),
         Content::Link { url, title, .. } => format!("[Link] {}", title.as_deref().unwrap_or(url)),
+        Content::Poll { question, .. } => format!("[Bình chọn] {question}"),
+        Content::Contact { name, .. } => format!("[Danh thiếp] {name}"),
+        Content::Location { title, .. } => match title {
+            Some(t) if !t.is_empty() => format!("[Vị trí] {t}"),
+            _ => "[Vị trí]".into(),
+        },
+        Content::Reminder { title, .. } => format!("[Nhắc hẹn] {title}"),
         Content::Unsupported { summary, .. } => summary.clone(),
     }
 }

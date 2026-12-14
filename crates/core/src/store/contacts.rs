@@ -53,6 +53,7 @@ impl GroupRow {
             avatar_url: self.avatar_url,
             creator_id: self.creator_id,
             member_count: self.member_count,
+            settings: None,
         })
     }
 }

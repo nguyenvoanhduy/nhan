@@ -57,6 +57,20 @@ pub enum AppEvent {
         message_id: MessageId,
         user_ids: Vec<UserId>,
     },
+    /// Ảnh/tệp `url` vừa được lưu vào cache trên máy → giao diện vẽ lại bằng bản cục bộ.
+    MediaCached {
+        url: String,
+    },
+    /// Thông tin / quyền / bảng tin của một nhóm đổi (phó nhóm, cài đặt, ghim, ghi chú, bình chọn...).
+    GroupChanged {
+        group_id: ThreadId,
+    },
+    /// Bình chọn đổi (có phiếu mới, khoá...).
+    PollChanged {
+        poll_id: u64,
+    },
+    /// Thẻ phân loại hội thoại đổi.
+    LabelsChanged,
     /// Đã đăng xuất (chủ động hoặc phiên hết hạn).
     LoggedOut,
 }

@@ -50,6 +50,14 @@ pub(super) fn searchable_text(content: &Content) -> String {
             .join("\n"),
         Content::File { name, .. } => name.clone(),
         Content::Unsupported { summary, .. } => summary.clone(),
+        Content::Poll { question, .. } => question.clone(),
+        Content::Contact { name, .. } => name.clone(),
+        Content::Location { title, address, .. } => [title.as_deref(), address.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Content::Reminder { title, .. } => title.clone(),
         Content::Image { .. }
         | Content::Sticker { .. }
         | Content::Video { .. }
