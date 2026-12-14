@@ -67,6 +67,7 @@ impl From<&Message> for Cursor {
     }
 }
 
+#[allow(dead_code)] // TẠM (Phase 6.6): bỏ khi UI dùng hết
 pub trait Backend {
     /// Kênh sự kiện mới cho một người nghe.
     fn events(&self) -> UnboundedReceiver<AppEvent>;
@@ -433,6 +434,69 @@ pub trait Backend {
         label_id: Option<i64>,
     ) -> BoxFut<'_, BResult<()>> {
         let _ = (thread_id, label_id);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+
+    // ---------------------------------------------------------------- Phase 6.6: media nâng cao
+
+    /// Gửi ảnh kèm chú thích: ≥ 2 ảnh → một album (Zalo `groupLayoutId`); chú thích (+ @nhắc tên,
+    /// vị trí UTF-16 trong `caption`) gắn vào ảnh theo cách Zalo hiển thị. `images` chỉ gồm ảnh.
+    /// Hiện ngay bản "đang gửi" như `send_files`; trả các tin đã gửi.
+    fn send_media(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        images: Vec<OutgoingFile>,
+        caption: Option<String>,
+        mentions: Vec<Mention>,
+    ) -> BoxFut<'_, BResult<Vec<Message>>> {
+        let _ = (thread_id, kind, images, caption, mentions);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Gửi video dạng tin video (xem được ngay trên điện thoại). `thumb` là ảnh JPEG khung hình đầu
+    /// (UI tự chụp), `duration_ms`/`width`/`height` lấy từ thẻ `<video>`.
+    #[allow(clippy::too_many_arguments)]
+    fn send_video(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        video: OutgoingFile,
+        thumb: OutgoingFile,
+        duration_ms: u64,
+        width: u32,
+        height: u32,
+        caption: Option<String>,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let _ = (
+            thread_id,
+            kind,
+            video,
+            thumb,
+            duration_ms,
+            width,
+            height,
+            caption,
+        );
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Gửi tin nhắn thoại đã ghi âm (`audio.mime` cho biết định dạng, ưu tiên "audio/mp4" AAC).
+    fn send_voice(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        audio: OutgoingFile,
+        duration_ms: u64,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let _ = (thread_id, kind, audio, duration_ms);
+        Box::pin(async { Err("chưa hỗ trợ".into()) })
+    }
+    /// Thêm phương án vào bình chọn (nếu bình chọn cho phép / mình là người tạo).
+    fn add_poll_options(
+        &self,
+        poll_id: u64,
+        options: Vec<String>,
+    ) -> BoxFut<'_, BResult<PollDetail>> {
+        let _ = (poll_id, options);
         Box::pin(async { Err("chưa hỗ trợ".into()) })
     }
 
