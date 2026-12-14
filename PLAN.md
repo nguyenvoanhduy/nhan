@@ -178,12 +178,14 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 - Chưa có: thêm phương án vào bình chọn đã tạo; thanh ghim trên đầu khung chat
 
 ### Phase 6.6 — Media nâng cao
-- [ ] Gửi nhiều ảnh thành album; chú thích ảnh (kèm @nhắc tên)
-- [ ] Gửi video dạng tin video (thumbnail, thời lượng)
-- [ ] Ghi âm và gửi tin nhắn thoại
-- [ ] Thêm phương án vào bình chọn; thanh ghim trên đầu khung chat nhóm
-- [ ] Nghiên cứu lịch sử chat 1-1 trước lần đăng nhập đầu (`syncMessages` / `getGroupChatHistory` của zca-js) — chỉ đọc
-- **DoD:** người dùng thử gửi album/video/tin thoại tới điện thoại và xem được đúng
+- [x] Gửi nhiều ảnh thành album; chú thích ảnh (kèm @nhắc tên)
+- [x] Gửi video dạng tin video (thumbnail, thời lượng)
+- [x] Ghi âm và gửi tin nhắn thoại
+- [x] Thêm phương án vào bình chọn; thanh ghim trên đầu khung chat nhóm
+- [x] Nghiên cứu lịch sử chat 1-1 trước lần đăng nhập đầu (`syncMessages` / `getGroupChatHistory` của zca-js) — chỉ đọc
+- **DoD:** người dùng thử gửi album/video/tin thoại tới điện thoại và xem được đúng — ✅ 2026-12-14
+- Kết luận nghiên cứu: không có cách chỉ-đọc lấy lịch sử 1-1 cũ (protocol-notes §7.6) → không làm
+- Chưa có: nhóm album chính xác (đang đoán theo thời gian), video dọc bị cắt 16:9
 
 ### Phase 7 — Đóng gói & phát hành
 - [ ] `dx bundle` Windows (NSIS/MSI) · macOS (DMG) · Linux (AppImage/deb) với icon Nhắn
