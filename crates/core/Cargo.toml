@@ -20,7 +20,8 @@ serde_json.workspace = true
 sha2 = "0.10"
 shared.workspace = true
 thiserror.workspace = true
-time.workspace = true
+# `local-offset`: "tắt thông báo tới 8 giờ sáng" theo giờ máy (Phase 6.7).
+time = { workspace = true, features = ["local-offset"] }
 tokio = { version = "1.54.2", features = ["rt", "sync", "time", "macros"] }
 tracing = "0.1.44"
 unicode-normalization = "0.1.26"

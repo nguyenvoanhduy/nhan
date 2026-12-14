@@ -2,9 +2,9 @@
 //! Dùng chung cho listener (cmd 501/521/510/511) và API lịch sử (`getCloudMessage`...).
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
-use super::{ThreadType, de_id, de_opt_id};
+use super::{ThreadType, de_id, de_opt_id, parse_json_string};
 
 /// Một tin nhắn như Zalo gửi về. 1-1 và nhóm dùng chung cấu trúc.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -42,6 +42,19 @@ pub struct RawMessage {
     pub quote: Option<Quote>,
     pub property_ext: Option<Value>,
     pub mentions: Option<Vec<Mention>>,
+    /// Các trường khác (Phase 6.7 tìm kiểu chữ / mức độ / album ở đây — xem
+    /// [`RawMessage::text_styles`]).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+/// Một đoạn kiểu chữ thô (`{start, len, st}` trong `textProperties.styles`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RawStyle {
+    pub start: i64,
+    pub len: i64,
+    pub st: String,
 }
 
 /// Tin được trích dẫn (trả lời).
@@ -123,6 +136,106 @@ impl RawMessage {
     pub fn ts_ms(&self) -> i64 {
         self.ts.parse().unwrap_or_default()
     }
+
+    /// Nơi có thể chứa thuộc tính phụ của tin: các trường lạ ở gốc, `content` (object) và
+    /// `propertyExt`.
+    fn prop_sources(&self) -> [Value; 3] {
+        [
+            Value::Object(self.extra.clone()),
+            if self.content.is_object() {
+                self.content.clone()
+            } else {
+                Value::Null
+            },
+            self.property_ext.clone().unwrap_or(Value::Null),
+        ]
+    }
+
+    /// Kiểu chữ của tin nhận. **Đoán** (zca-js chỉ mô tả phía gửi: `textProperties =
+    /// JSON{"styles":[{start,len,st}],"ver":0}`): tìm khoá `textProperties` (hoặc mảng `styles`
+    /// có phần tử `st`) ở gốc tin, trong `content` (kể cả `params` dạng chuỗi JSON) và
+    /// `propertyExt` (kể cả `ext` dạng chuỗi JSON), sâu tối đa 3 tầng.
+    pub fn text_styles(&self) -> Vec<RawStyle> {
+        for src in self.prop_sources() {
+            if let Some(tp) = deep_find(&src, &["textProperties", "text_properties"], 3) {
+                let styles = tp.get("styles").cloned().map(parse_json_string);
+                if let Some(list) = styles.as_ref().and_then(parse_styles) {
+                    return list;
+                }
+            }
+            if let Some(list) = deep_find(&src, &["styles"], 3)
+                .as_ref()
+                .and_then(parse_styles)
+            {
+                return list;
+            }
+        }
+        Vec::new()
+    }
+
+    /// Mức độ tin: 0 thường, 1 quan trọng, 2 khẩn cấp. **Đoán**: khoá `urgency` (gửi đi nằm trong
+    /// `metaData`) ở gốc tin / `content` / `propertyExt`.
+    pub fn urgency_level(&self) -> i64 {
+        self.prop_sources()
+            .iter()
+            .find_map(|src| deep_find(src, &["urgency"], 3))
+            .and_then(|v| match v {
+                Value::Number(n) => n.as_i64(),
+                Value::String(s) => s.trim().parse().ok(),
+                _ => None,
+            })
+            .filter(|u| (1..=2).contains(u))
+            .unwrap_or(0)
+    }
+
+    /// Id album (`groupLayoutId`) của tin ảnh. **Đoán**: gửi đi nằm ở `groupLayoutId` và
+    /// `extMsgProp = "{\"groupMediaMsg\":{\"groupLayoutId\":..}}"`; tìm khoá này ở gốc tin,
+    /// `content` (kể cả `params`) và `propertyExt`, sâu tối đa 4 tầng.
+    pub fn group_layout_id(&self) -> Option<String> {
+        self.prop_sources()
+            .iter()
+            .find_map(|src| deep_find(src, &["groupLayoutId", "group_layout_id"], 4))
+            .and_then(|v| match v {
+                Value::String(s) if !s.trim().is_empty() && s != "0" => Some(s),
+                Value::Number(n) if n.as_i64() != Some(0) => Some(n.to_string()),
+                _ => None,
+            })
+    }
+}
+
+/// Mảng `[{start, len, st}]` hợp lệ (ít nhất một phần tử có `st`).
+fn parse_styles(v: &Value) -> Option<Vec<RawStyle>> {
+    let arr = v.as_array()?;
+    let out: Vec<RawStyle> = arr
+        .iter()
+        .filter(|x| x.get("st").is_some())
+        .filter_map(|x| serde_json::from_value(x.clone()).ok())
+        .collect();
+    (!out.is_empty() || arr.is_empty()).then_some(out)
+}
+
+/// Giá trị của khoá đầu tiên trong `keys` tìm thấy trong `v` (đi sâu vào object / mảng / chuỗi
+/// JSON lồng, tối đa `depth` tầng). Giá trị dạng chuỗi JSON được parse sẵn.
+pub fn deep_find(v: &Value, keys: &[&str], depth: u8) -> Option<Value> {
+    match v {
+        Value::Object(m) => keys
+            .iter()
+            .find_map(|k| m.get(*k))
+            .filter(|x| !x.is_null())
+            .map(|x| parse_json_string(x.clone()))
+            .or_else(|| {
+                (depth > 0)
+                    .then(|| m.values().find_map(|x| deep_find(x, keys, depth - 1)))
+                    .flatten()
+            }),
+        Value::Array(items) if depth > 0 => {
+            items.iter().find_map(|x| deep_find(x, keys, depth - 1))
+        }
+        Value::String(s) if depth > 0 && s.trim_start().starts_with(['{', '[']) => {
+            deep_find(&parse_json_string(v.clone()), keys, depth - 1)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -149,6 +262,65 @@ mod tests {
         assert_eq!(m.mentions.as_ref().unwrap()[0].kind, 1);
         assert_eq!(m.ts_ms(), 1_700_000_000_123);
         assert!(m.undo().is_none());
+    }
+
+    #[test]
+    fn styles_urgency_layout_guesses() {
+        // Gốc tin: textProperties (chuỗi JSON) + metaData.urgency.
+        let m: RawMessage = serde_json::from_value(json!({
+            "msgId": "1", "msgType": "webchat", "content": "Xin chào bạn",
+            "textProperties": r#"{"styles":[{"start":0,"len":3,"st":"b"},{"start":4,"len":4,"st":"c_db342e"}],"ver":0}"#,
+            "metaData": {"urgency": 2}
+        }))
+        .unwrap();
+        assert_eq!(
+            m.text_styles(),
+            vec![
+                RawStyle {
+                    start: 0,
+                    len: 3,
+                    st: "b".into()
+                },
+                RawStyle {
+                    start: 4,
+                    len: 4,
+                    st: "c_db342e".into()
+                }
+            ]
+        );
+        assert_eq!(m.urgency_level(), 2);
+        assert!(m.group_layout_id().is_none());
+
+        // Ảnh album: extMsgProp chuỗi JSON lồng.
+        let p: RawMessage = serde_json::from_value(json!({
+            "msgId": "2", "msgType": "chat.photo",
+            "content": {"href": "h", "params": r#"{"width":10}"#},
+            "extMsgProp": r#"{"groupMediaMsg":{"groupLayoutId":"1700000000000"}}"#
+        }))
+        .unwrap();
+        assert_eq!(p.group_layout_id().as_deref(), Some("1700000000000"));
+        assert!(p.text_styles().is_empty());
+        assert_eq!(p.urgency_level(), 0);
+
+        // groupLayoutId trong content.params.
+        let q: RawMessage = serde_json::from_value(json!({
+            "msgId": "3", "msgType": "chat.photo",
+            "content": {"href": "h", "params": r#"{"groupLayoutId":123,"idInGroup":1}"#}
+        }))
+        .unwrap();
+        assert_eq!(q.group_layout_id().as_deref(), Some("123"));
+
+        // Kiểu chữ trong propertyExt.ext.
+        let r: RawMessage = serde_json::from_value(json!({
+            "msgId": "4", "msgType": "webchat", "content": "abc",
+            "propertyExt": {"color": 0, "ext": r#"{"styles":[{"start":0,"len":1,"st":"i"}]}"#}
+        }))
+        .unwrap();
+        assert_eq!(r.text_styles().len(), 1);
+
+        // Round-trip giữ trường lạ.
+        let v = serde_json::to_value(&m).unwrap();
+        assert!(v.get("textProperties").is_some());
     }
 
     #[test]

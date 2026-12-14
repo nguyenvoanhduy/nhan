@@ -8,6 +8,8 @@
 //!   [`user_from_recomm`], [`group_from_info`], [`group_settings_from_raw`].
 //! - Phase 6.5: [`poll_detail`], [`board_item`], [`labels_from_raw`], [`gender_from_raw`],
 //!   [`dob_from_raw`].
+//! - Phase 6.7: kiểu chữ / mức độ ([`styles_from_raw`], [`style_to_raw`], [`urgency_from_raw`],
+//!   [`urgency_to_raw`]); id album (`groupLayoutId`) và cỡ video trong [`message_from_raw`].
 //! - Reaction: [`reaction_emoji`], [`emoji_to_icon`], bảng [`REACTIONS`].
 //! - Sự kiện realtime: [`changes_from_event`] → danh sách [`Change`] để lớp Sync áp vào Store
 //!   và EventBus.
@@ -20,15 +22,17 @@
 use serde_json::Value;
 use shared::Timestamp;
 use shared::model::{
-    BoardItem, Content, Gender, Group, GroupSettings, Label, Mention, Message, MessageId,
-    PollDetail, PollOption, QuotePreview, SendStatus, StickerInfo, ThreadId, ThreadKind, User,
-    UserId,
+    BoardItem, Content, Gender, Group, GroupInvite, GroupLinkInfo, GroupSettings, Label,
+    LinkPreview, Mention, Message, MessageId, PollDetail, PollOption, QuickMessage, QuotePreview,
+    ReminderItem, ReminderRepeat, SendStatus, StickerInfo, StyleKind, TextStyle, ThreadId,
+    ThreadKind, Urgency, User, UserId,
 };
 use zproto::ThreadType;
-use zproto::api::MessageRef;
+use zproto::api::{MessageRef, TextStyleKind};
 use zproto::types::board::{
     BoardEntry, Labels as RawLabels, PollDetail as RawPollDetail, TopicDetail, label_conv,
 };
+use zproto::types::conv::{GroupInvitation, LinkData, QuickMessageItem, Reminder as RawReminder};
 use zproto::types::event::{Event, FriendEventKind, GroupEventKind, Reaction as RawReaction};
 use zproto::types::friend::{RecommDataInfo, User as ZaloUser, UserBasic};
 use zproto::types::group::{GroupInfo, GroupSetting, GroupSettingsUpdate};
@@ -317,8 +321,13 @@ fn video(kind: &str, c: &Value) -> Content {
     let params = params_of(c);
     match str_field(c, "href").or_else(|| str_field(&params, "videoUrl")) {
         Some(url) => Content::Video {
-            height: None,
-            width: None,
+            // Đoán: cỡ khung hình nằm ở `params.width/height` như lúc gửi (`msgInfo`).
+            width: u32_field(&params, &["width", "video_width"])
+                .or_else(|| u32_field(c, &["width"]))
+                .filter(|w| *w > 0),
+            height: u32_field(&params, &["height", "video_height"])
+                .or_else(|| u32_field(c, &["height"]))
+                .filter(|h| *h > 0),
             url,
             thumb_url: str_field(c, "thumb").or_else(|| str_field(&params, "thumbUrl")),
             duration_ms: num_field(&params, "duration").or_else(|| num_field(c, "duration")),
@@ -622,10 +631,25 @@ pub fn mentions_from_raw(raw: &[RawMention]) -> Vec<Mention> {
 /// - `reactions` luôn rỗng (reaction đến qua event riêng).
 pub fn message_from_raw(raw: &RawMessage, kind: ThreadType, own_uid: &str) -> Message {
     let is_self = raw.is_self(own_uid);
+    let recalled = raw.undo().is_some();
+    let mut content = content_from_raw(&raw.msg_type, &raw.content);
+    if let Content::Image {
+        group_layout_id, ..
+    } = &mut content
+    {
+        *group_layout_id = raw.group_layout_id();
+    }
     Message {
-        styles: Vec::new(),
-        ttl_ms: None,
-        urgency: Default::default(),
+        styles: if recalled {
+            Vec::new()
+        } else {
+            styles_from_raw(&raw.text_styles())
+        },
+        ttl_ms: raw
+            .ttl
+            .filter(|t| *t > 0)
+            .and_then(|t| u64::try_from(t).ok()),
+        urgency: urgency_from_raw(raw.urgency_level()),
         id: raw.msg_id.clone(),
         client_id: raw.cli_msg_id.clone(),
         thread_id: raw.thread_id(kind, own_uid).to_owned(),
@@ -637,7 +661,7 @@ pub fn message_from_raw(raw: &RawMessage, kind: ThreadType, own_uid: &str) -> Me
         },
         sender_name: non_empty(&raw.d_name),
         is_self,
-        content: content_from_raw(&raw.msg_type, &raw.content),
+        content,
         quote: raw.quote.as_ref().map(|q| quote_preview(q, own_uid)),
         mentions: raw
             .mentions
@@ -645,9 +669,211 @@ pub fn message_from_raw(raw: &RawMessage, kind: ThreadType, own_uid: &str) -> Me
             .map(mentions_from_raw)
             .unwrap_or_default(),
         reactions: Vec::new(),
-        recalled: raw.undo().is_some(),
+        recalled,
         status: SendStatus::Sent,
         sent_at: timestamp_from_ms(raw.ts_ms()),
+    }
+}
+
+// ================================================================ Phase 6.7: kiểu chữ, mức độ
+
+/// Mã `st` của Zalo → [`StyleKind`] (mã lạ → `None`).
+pub fn style_kind_from_code(st: &str) -> Option<StyleKind> {
+    Some(match TextStyleKind::from_code(st)? {
+        TextStyleKind::Bold => StyleKind::Bold,
+        TextStyleKind::Italic => StyleKind::Italic,
+        TextStyleKind::Underline => StyleKind::Underline,
+        TextStyleKind::StrikeThrough => StyleKind::Strike,
+        TextStyleKind::Red => StyleKind::Red,
+        TextStyleKind::Orange => StyleKind::Orange,
+        TextStyleKind::Yellow => StyleKind::Yellow,
+        TextStyleKind::Green => StyleKind::Green,
+        TextStyleKind::Small => StyleKind::Small,
+        TextStyleKind::Big => StyleKind::Big,
+        TextStyleKind::UnorderedList => StyleKind::UnorderedList,
+        TextStyleKind::OrderedList => StyleKind::OrderedList,
+        TextStyleKind::Indent(n) => StyleKind::Indent(u8::try_from(n).ok()?),
+    })
+}
+
+/// Kiểu chữ thô của tin nhận → [`TextStyle`] (bỏ đoạn có vị trí âm, độ dài 0 hoặc mã lạ).
+pub fn styles_from_raw(raw: &[zproto::types::RawStyle]) -> Vec<TextStyle> {
+    raw.iter()
+        .filter_map(|s| {
+            Some(TextStyle {
+                start: u32::try_from(s.start).ok()?,
+                len: u32::try_from(s.len).ok().filter(|l| *l > 0)?,
+                kind: style_kind_from_code(&s.st)?,
+            })
+        })
+        .collect()
+}
+
+/// [`TextStyle`] → kiểu chữ gửi đi của zproto.
+pub fn style_to_raw(s: &TextStyle) -> zproto::api::TextStyle {
+    let kind = match s.kind {
+        StyleKind::Bold => TextStyleKind::Bold,
+        StyleKind::Italic => TextStyleKind::Italic,
+        StyleKind::Underline => TextStyleKind::Underline,
+        StyleKind::Strike => TextStyleKind::StrikeThrough,
+        StyleKind::Red => TextStyleKind::Red,
+        StyleKind::Orange => TextStyleKind::Orange,
+        StyleKind::Yellow => TextStyleKind::Yellow,
+        StyleKind::Green => TextStyleKind::Green,
+        StyleKind::Small => TextStyleKind::Small,
+        StyleKind::Big => TextStyleKind::Big,
+        StyleKind::UnorderedList => TextStyleKind::UnorderedList,
+        StyleKind::OrderedList => TextStyleKind::OrderedList,
+        StyleKind::Indent(n) => TextStyleKind::Indent(u32::from(n.max(1))),
+    };
+    zproto::api::TextStyle {
+        start: s.start as usize,
+        len: s.len as usize,
+        kind,
+    }
+}
+
+/// Mức độ thô (0/1/2) → [`Urgency`].
+pub fn urgency_from_raw(level: i64) -> Urgency {
+    match level {
+        1 => Urgency::Important,
+        2 => Urgency::Urgent,
+        _ => Urgency::Normal,
+    }
+}
+
+// ================================================================ Phase 6.7: dữ liệu phụ
+
+/// Tin nhắn nhanh thô → [`QuickMessage`] (bỏ mục không có từ khoá hoặc nội dung).
+pub fn quick_message_from_raw(q: &QuickMessageItem) -> Option<QuickMessage> {
+    let keyword = q.keyword.trim().trim_start_matches('/').trim();
+    let text = q.message.title.trim();
+    (!keyword.is_empty() && !text.is_empty()).then(|| QuickMessage {
+        id: q.id,
+        keyword: keyword.to_owned(),
+        text: text.to_owned(),
+    })
+}
+
+/// `parseLink` → [`LinkPreview`]. Không có tiêu đề, mô tả lẫn ảnh → `None`. `url`: link gốc
+/// (dùng `href` của Zalo nếu link gốc rỗng).
+pub fn link_preview_from_raw(url: &str, d: &LinkData) -> Option<LinkPreview> {
+    let title = non_empty(d.title.trim());
+    let description = non_empty(d.desc.trim());
+    let thumb_url = non_empty(d.thumb.trim());
+    if title.is_none() && description.is_none() && thumb_url.is_none() {
+        return None;
+    }
+    Some(LinkPreview {
+        url: non_empty(url.trim()).unwrap_or_else(|| d.href.clone()),
+        title,
+        description,
+        thumb_url,
+        site: non_empty(d.src.trim()),
+    })
+}
+
+/// Lời mời vào nhóm thô → [`GroupInvite`].
+pub fn group_invite_from_raw(i: &GroupInvitation) -> Option<GroupInvite> {
+    let g = &i.group_info;
+    let group_id = non_empty(&g.group_id)?;
+    let inviter = i
+        .inviter_info
+        .as_ref()
+        .filter(|u| !u.id.is_empty())
+        .map(|u| User {
+            id: u.id.clone(),
+            display_name: pick_name(&[u.d_name.as_ref(), u.zalo_name.as_ref()], &u.id),
+            avatar_url: opt_non_empty(u.avatar.as_ref()),
+            phone: None,
+            is_friend: false,
+        });
+    let group = group_from_info(g);
+    Some(GroupInvite {
+        group_id,
+        name: group.name,
+        avatar_url: group.avatar_url,
+        member_count: group.member_count,
+        inviter,
+        // Zalo chỉ cho hạn (`expiredTs`, ≤ 7 ngày sau lúc mời); không có thời điểm mời.
+        invited_at: None,
+    })
+}
+
+/// `getGroupLinkInfo` → [`GroupLinkInfo`]. `already_member`: bên gọi biết (Store) hoặc mình có
+/// trong `currentMems`/`memberIds`.
+pub fn group_link_info_from_raw(g: &GroupInfo, own_uid: &str, known_member: bool) -> GroupLinkInfo {
+    let group = group_from_info(g);
+    let listed = !own_uid.is_empty()
+        && (group.member_ids.iter().any(|m| m == own_uid)
+            || g.current_mems.iter().any(|m| m.id == own_uid));
+    GroupLinkInfo {
+        group_id: group.id,
+        name: group.name,
+        avatar_url: group.avatar_url,
+        member_count: group.member_count,
+        already_member: known_member || listed,
+        needs_approval: g.setting.as_ref().is_some_and(|s| s.join_appr == 1),
+    }
+}
+
+/// Lặp lại nhắc hẹn thô (0..3) → [`ReminderRepeat`].
+pub fn reminder_repeat_from_raw(r: Option<i64>) -> ReminderRepeat {
+    match r {
+        Some(1) => ReminderRepeat::Daily,
+        Some(2) => ReminderRepeat::Weekly,
+        Some(3) => ReminderRepeat::Monthly,
+        _ => ReminderRepeat::None,
+    }
+}
+
+pub fn reminder_repeat_to_raw(r: ReminderRepeat) -> i64 {
+    match r {
+        ReminderRepeat::None => 0,
+        ReminderRepeat::Daily => 1,
+        ReminderRepeat::Weekly => 2,
+        ReminderRepeat::Monthly => 3,
+    }
+}
+
+/// Nhắc hẹn thô → [`ReminderItem`] (thiếu id hoặc thời điểm → `None`; thiếu tiêu đề → nhãn).
+pub fn reminder_item_from_raw(r: &RawReminder) -> Option<ReminderItem> {
+    let id = r.reminder_key()?.to_owned();
+    let at = zalo_time(r.start_time)?;
+    let title = r.title();
+    Some(ReminderItem {
+        id,
+        title: if title.is_empty() {
+            label::TODO.to_owned()
+        } else {
+            title
+        },
+        at,
+        repeat: reminder_repeat_from_raw(r.repeat),
+        creator_id: r.creator().map(str::to_owned),
+    })
+}
+
+/// Sắp xếp nhắc hẹn: sắp tới trước (gần nhất trước), rồi các nhắc đã qua (mới nhất trước).
+pub fn sort_reminders(items: &mut [ReminderItem], now: Timestamp) {
+    items.sort_by(|a, b| {
+        let (fa, fb) = (a.at >= now, b.at >= now);
+        match (fa, fb) {
+            (true, true) => a.at.cmp(&b.at),
+            (false, false) => b.at.cmp(&a.at),
+            (true, false) => std::cmp::Ordering::Less,
+            (false, true) => std::cmp::Ordering::Greater,
+        }
+        .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
+/// [`Urgency`] → mức độ gửi đi của zproto.
+pub fn urgency_to_raw(u: Urgency) -> zproto::api::Urgency {
+    match u {
+        Urgency::Normal => zproto::api::Urgency::Default,
+        Urgency::Important => zproto::api::Urgency::Important,
+        Urgency::Urgent => zproto::api::Urgency::Urgent,
     }
 }
 

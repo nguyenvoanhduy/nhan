@@ -1,9 +1,11 @@
 //! Kiểu dữ liệu thô của Zalo (serde). Trường không chắc chắn để `Option`/`default`.
 //!
 //! File con: `message` (tin nhắn, dùng chung cho API và listener), `event` (sự kiện WS),
-//! `friend`, `group`, `misc`, `board` (bình chọn, bảng tin, thẻ phân loại) — kiểu của từng nhóm API.
+//! `friend`, `group`, `misc`, `board` (bình chọn, bảng tin, thẻ phân loại), `conv` (Phase 6.7: cờ
+//! hội thoại, tin nhắn nhanh, link, lời mời nhóm, nhắc hẹn) — kiểu của từng nhóm API.
 
 pub mod board;
+pub mod conv;
 pub mod event;
 pub mod friend;
 pub mod group;

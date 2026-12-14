@@ -4,9 +4,11 @@
 //! `friend` (danh bạ), `group` (nhóm + quản trị nhóm), `message` (tin nhắn), `misc` (sticker,
 //! ghim, tắt thông báo), `upload` (gửi ảnh/tệp/album), `media_msg` (tin video, tin thoại),
 //! `profile` (tên gợi nhớ, chặn, sửa hồ sơ, ảnh đại diện), `board` (bình chọn, bảng tin, ghi
-//! chú, thẻ phân loại).
+//! chú, thẻ phân loại), `conv` (Phase 6.7: xoá / đánh dấu / lưu trữ / ẩn hội thoại, tin tự xoá,
+//! tin nhắn nhanh, link, lời mời nhóm, từ chối / thu hồi lời mời kết bạn, nhắc hẹn).
 
 mod board;
+mod conv;
 mod friend;
 mod group;
 mod media_msg;
@@ -15,6 +17,9 @@ mod misc;
 mod profile;
 mod upload;
 
+pub use conv::{
+    ALREADY_MEMBER, ChatLastMessage, JOIN_LINK_NEEDS_APPROVAL, ReminderOptions, link_message_text,
+};
 pub use media_msg::{AudioFormat, VideoMessage, VoiceMessage, audio_format, is_mp4};
 pub use message::{
     CloudMessagePage, DestType, ForwardFail, ForwardPayload, ForwardReference, ForwardResult,

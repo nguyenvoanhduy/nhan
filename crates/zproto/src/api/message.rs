@@ -80,6 +80,30 @@ impl TextStyleKind {
             Self::Indent(n) => format!("ind_{n}0"),
         }
     }
+
+    /// Ngược với [`Self::code`]: `"ind_20"` → `Indent(2)` (`ind_<n>0`; thiếu số 0 cuối vẫn nhận).
+    /// Mã lạ → `None`.
+    pub fn from_code(st: &str) -> Option<Self> {
+        Some(match st.trim() {
+            "b" => Self::Bold,
+            "i" => Self::Italic,
+            "u" => Self::Underline,
+            "s" => Self::StrikeThrough,
+            "c_db342e" => Self::Red,
+            "c_f27806" => Self::Orange,
+            "c_f7b503" => Self::Yellow,
+            "c_15a85f" => Self::Green,
+            "f_13" => Self::Small,
+            "f_18" => Self::Big,
+            "lst_1" => Self::UnorderedList,
+            "lst_2" => Self::OrderedList,
+            other => {
+                let n = other.strip_prefix("ind_")?;
+                let n = n.strip_suffix('0').filter(|x| !x.is_empty()).unwrap_or(n);
+                Self::Indent(n.parse().ok().filter(|v| *v > 0)?)
+            }
+        })
+    }
 }
 
 /// Một đoạn định dạng. `start`/`len` tính theo đơn vị UTF-16 (như JS `String.length`).
@@ -1312,6 +1336,35 @@ mod tests {
 
     fn raw(v: Value) -> RawMessage {
         serde_json::from_value(v).unwrap()
+    }
+
+    #[test]
+    fn style_codes_roundtrip() {
+        for k in [
+            TextStyleKind::Bold,
+            TextStyleKind::Italic,
+            TextStyleKind::Underline,
+            TextStyleKind::StrikeThrough,
+            TextStyleKind::Red,
+            TextStyleKind::Orange,
+            TextStyleKind::Yellow,
+            TextStyleKind::Green,
+            TextStyleKind::Small,
+            TextStyleKind::Big,
+            TextStyleKind::UnorderedList,
+            TextStyleKind::OrderedList,
+            TextStyleKind::Indent(1),
+            TextStyleKind::Indent(3),
+        ] {
+            assert_eq!(TextStyleKind::from_code(&k.code()), Some(k));
+        }
+        assert_eq!(
+            TextStyleKind::from_code("ind_2"),
+            Some(TextStyleKind::Indent(2))
+        );
+        assert_eq!(TextStyleKind::from_code("c_000000"), None);
+        assert_eq!(TextStyleKind::from_code("ind_0"), None);
+        assert_eq!(TextStyleKind::from_code("ind_x0"), None);
     }
 
     #[test]

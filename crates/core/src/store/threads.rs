@@ -2,10 +2,10 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use shared::Timestamp;
-use shared::model::{Conversation, ThreadId, ThreadKind};
+use shared::model::{ConvFlags, Conversation, ThreadId, ThreadKind};
 
 use super::messages::{MESSAGE_COLS, MessageRow};
-use super::{Store, kind_from_str, kind_to_str, ms_to_ts, ts_to_ms};
+use super::{Store, kind_from_str, kind_to_str, ms_to_ts, now_ms, ts_to_ms};
 use crate::Result;
 
 /// Một dòng của bảng `threads` (dữ liệu thô, chưa ghép tên người dùng / nhóm).
@@ -60,7 +60,11 @@ pub(super) fn bump_activity(conn: &Connection, id: &str, ms: i64) -> Result<()> 
     Ok(())
 }
 
-/// Truy vấn danh sách hội thoại. 7 cột hội thoại rồi tới `MESSAGE_COLS` của tin mới nhất.
+/// Truy vấn danh sách hội thoại. 8 cột hội thoại, 6 cột cờ (`thread_flags`, Phase 6.7) rồi tới
+/// `MESSAGE_COLS` của tin mới nhất.
+///
+/// Khi lấy cả danh sách (`?1` NULL), hội thoại đã "xoá" (`cleared_at_ms`) mà chưa có tin mới hơn
+/// bị bỏ qua.
 ///
 /// Tên: hội thoại 1-1 ưu tiên tên gợi nhớ (`aliases`), rồi `threads.title` (vd "Cloud của
 /// tôi"), rồi `users.display_name`;
@@ -77,15 +81,20 @@ fn conversations_sql() -> String {
                 COALESCE(CASE WHEN t.kind = 'group' THEN g.avatar_url ELSE u.avatar_url END,
                          t.avatar_url),
                 t.unread_count, t.pinned, t.muted, t.last_activity_ms,
+                COALESCE(f.archived, 0), COALESCE(f.hidden, 0), COALESCE(f.marked_unread, 0),
+                f.auto_delete_ms, f.muted_until_ms, COALESCE(f.cleared_at_ms, 0),
                 {MESSAGE_COLS}
          FROM threads t
-         LEFT JOIN users u       ON t.kind = 'user'  AND u.id = t.id
-         LEFT JOIN aliases a     ON t.kind = 'user'  AND a.user_id = t.id
-         LEFT JOIN chat_groups g ON t.kind = 'group' AND g.id = t.id
-         LEFT JOIN messages m    ON m.seq = (
+         LEFT JOIN users u        ON t.kind = 'user'  AND u.id = t.id
+         LEFT JOIN aliases a      ON t.kind = 'user'  AND a.user_id = t.id
+         LEFT JOIN chat_groups g  ON t.kind = 'group' AND g.id = t.id
+         LEFT JOIN thread_flags f ON f.thread_id = t.id
+         LEFT JOIN messages m     ON m.seq = (
              SELECT m2.seq FROM messages m2 WHERE m2.thread_id = t.id
              ORDER BY m2.sent_at_ms DESC, m2.id DESC LIMIT 1)
-         WHERE ?1 IS NULL OR t.id = ?1
+         WHERE (?1 IS NULL OR t.id = ?1)
+           AND (?1 IS NOT NULL OR COALESCE(f.cleared_at_ms, 0) = 0
+                OR t.last_activity_ms > f.cleared_at_ms)
          ORDER BY t.pinned DESC, t.last_activity_ms DESC, t.id"
     )
 }
@@ -99,6 +108,11 @@ struct ConversationRow {
     pinned: bool,
     muted: bool,
     last_activity_ms: i64,
+    archived: bool,
+    hidden: bool,
+    marked_unread: bool,
+    auto_delete_ms: Option<i64>,
+    muted_until_ms: Option<i64>,
     last: Option<MessageRow>,
 }
 
@@ -113,13 +127,36 @@ impl ConversationRow {
             pinned: r.get(5)?,
             muted: r.get(6)?,
             last_activity_ms: r.get(7)?,
-            last: MessageRow::read_opt(r, 8)?,
+            archived: r.get(8)?,
+            hidden: r.get(9)?,
+            marked_unread: r.get(10)?,
+            auto_delete_ms: r.get(11)?,
+            muted_until_ms: r.get(12)?,
+            // 13: cleared_at_ms (chỉ dùng trong WHERE).
+            last: MessageRow::read_opt(r, 14)?,
         })
     }
 
-    fn into_conversation(self) -> Result<Conversation> {
+    fn into_conversation(self, now_ms: i64) -> Result<Conversation> {
+        // Tắt thông báo có hạn đã hết hạn → coi như đang bật thông báo.
+        let expired = self.muted_until_ms.is_some_and(|u| u <= now_ms);
+        let muted = self.muted && !expired;
+        let muted_until = if muted {
+            self.muted_until_ms.map(ms_to_ts).transpose()?
+        } else {
+            None
+        };
         Ok(Conversation {
-            flags: Default::default(),
+            flags: ConvFlags {
+                archived: self.archived,
+                hidden: self.hidden,
+                marked_unread: self.marked_unread,
+                auto_delete_ms: self
+                    .auto_delete_ms
+                    .filter(|v| *v > 0)
+                    .and_then(|v| u64::try_from(v).ok()),
+                muted_until,
+            },
             kind: kind_from_str(&self.kind)?,
             last_message: self.last.map(MessageRow::into_message).transpose()?,
             id: self.id,
@@ -127,7 +164,7 @@ impl ConversationRow {
             avatar_url: self.avatar_url,
             unread_count: self.unread_count,
             pinned: self.pinned,
-            muted: self.muted,
+            muted,
             last_activity: (self.last_activity_ms > 0)
                 .then(|| ms_to_ts(self.last_activity_ms))
                 .transpose()?,
@@ -281,15 +318,24 @@ impl Store {
             "DELETE FROM group_settings WHERE group_id = ?1",
             [thread_id],
         )?;
+        tx.execute("DELETE FROM thread_flags WHERE thread_id = ?1", [thread_id])?;
         tx.commit()?;
         Ok(msgs + threads + groups > 0)
     }
 
-    /// Tổng số tin chưa đọc của các hội thoại không tắt thông báo (cho badge).
+    /// Tổng số tin chưa đọc cho badge: bỏ hội thoại đang tắt thông báo (tắt có hạn đã hết hạn thì
+    /// tính lại) và hội thoại **ẩn**; hội thoại "đánh dấu chưa đọc" mà không có tin chưa đọc tính
+    /// là 1. Hội thoại lưu trữ vẫn tính.
     pub fn total_unread(&self) -> Result<u32> {
         let n: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(unread_count), 0) FROM threads WHERE muted = 0",
-            [],
+            "SELECT COALESCE(SUM(CASE WHEN t.unread_count > 0 THEN t.unread_count
+                                      WHEN COALESCE(f.marked_unread, 0) = 1 THEN 1
+                                      ELSE 0 END), 0)
+             FROM threads t LEFT JOIN thread_flags f ON f.thread_id = t.id
+             WHERE (t.muted = 0 OR (f.muted_until_ms IS NOT NULL AND f.muted_until_ms <= ?1))
+               AND COALESCE(f.hidden, 0) = 0
+               AND (COALESCE(f.cleared_at_ms, 0) = 0 OR t.last_activity_ms > f.cleared_at_ms)",
+            [now_ms()],
             |r| r.get(0),
         )?;
         Ok(u32::try_from(n).unwrap_or(u32::MAX))
@@ -301,9 +347,8 @@ impl Store {
         let rows = stmt
             .query_map([None::<&str>], ConversationRow::read)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter()
-            .map(ConversationRow::into_conversation)
-            .collect()
+        let now = now_ms();
+        rows.into_iter().map(|r| r.into_conversation(now)).collect()
     }
 
     /// Một hội thoại (cùng quy tắc tên / ảnh như `list_conversations`).
@@ -313,6 +358,6 @@ impl Store {
             .prepare_cached(&conversations_sql())?
             .query_row([Some(thread_id)], ConversationRow::read)
             .optional()?;
-        row.map(ConversationRow::into_conversation).transpose()
+        row.map(|r| r.into_conversation(now_ms())).transpose()
     }
 }

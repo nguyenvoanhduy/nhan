@@ -164,12 +164,30 @@ impl Core {
         let total = uploaded.len();
         let layout_id = (total > 1).then(|| now_ms().to_string());
         let raw = raw_mentions(&mentions);
-        for (i, (img, pending, client_ms)) in uploaded.into_iter().enumerate() {
+        for (i, (img, mut pending, client_ms)) in uploaded.into_iter().enumerate() {
             let slot = layout_id.as_ref().map(|id| AlbumSlot {
                 group_layout_id: id.clone(),
                 index: i as u32,
                 total: total as u32,
             });
+            // Ảnh của mình cũng mang id album (Phase 6.7) để giao diện gom ngay.
+            if let Some(id) = &layout_id
+                && let Content::Image {
+                    group_layout_id, ..
+                } = &pending.content
+                && group_layout_id.is_none()
+            {
+                let mut content = pending.content.clone();
+                if let Content::Image {
+                    group_layout_id, ..
+                } = &mut content
+                {
+                    *group_layout_id = Some(id.clone());
+                }
+                if let Err(e) = self.update_pending(&mut pending, content) {
+                    tracing::warn!("gắn id album lỗi: {e}");
+                }
+            }
             let opts = ImageSendOptions {
                 caption: if single {
                     caption.as_deref().unwrap_or("")
@@ -260,8 +278,8 @@ impl Core {
             &uid,
             client_ms,
             Content::Video {
-                height: None,
-                width: None,
+                height: Some(height).filter(|h| *h > 0),
+                width: Some(width).filter(|w| *w > 0),
                 url: String::new(),
                 thumb_url: None,
                 duration_ms: (duration_ms > 0).then_some(duration_ms),
@@ -342,14 +360,15 @@ impl Core {
             thumb_url,
             duration_ms,
             caption,
-            ..
+            width,
+            height,
         } = pending.content.clone()
         else {
             return Ok(());
         };
         let content = Content::Video {
-            height: None,
-            width: None,
+            height,
+            width,
             url: url.map_or(old_url, str::to_owned),
             thumb_url: thumb.map(str::to_owned).or(thumb_url),
             duration_ms,

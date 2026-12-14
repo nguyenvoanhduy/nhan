@@ -7,8 +7,9 @@
 //!   — vd tiếng vọng WS) hoặc khi gọi `confirm_sent`, dòng chờ được cập nhật thay vì nhân đôi.
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 use shared::Timestamp;
-use shared::model::{Content, Message, MessageId, Reaction, SendStatus};
+use shared::model::{Content, Message, MessageId, Reaction, SendStatus, TextStyle, Urgency};
 
 use super::{
     Store, from_json, kind_from_str, kind_to_str, ms_to_ts, search, threads, to_json, ts_to_ms,
@@ -59,7 +60,107 @@ impl From<&Message> for MessageCursor {
 
 /// Cột đọc tin nhắn, bảng có bí danh `m`. Thứ tự phải khớp `MessageRow::read`.
 pub(super) const MESSAGE_COLS: &str = "m.id, m.client_id, m.thread_id, m.thread_kind, m.sender_id, \
-     m.sender_name, m.is_self, m.content, m.quote, m.mentions, m.reactions, m.recalled, m.sent_at_ms, m.pending";
+     m.sender_name, m.is_self, m.content, m.quote, m.mentions, m.reactions, m.recalled, m.sent_at_ms, m.pending, \
+     (SELECT p.props FROM message_props p WHERE p.seq = m.seq)";
+
+/// Thuộc tính phụ của tin (Phase 6.7), lưu JSON ở `message_props` khi khác mặc định.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct MsgProps {
+    styles: Vec<TextStyle>,
+    urgency: Urgency,
+    ttl_ms: Option<u64>,
+}
+
+impl MsgProps {
+    fn of(msg: &Message) -> Self {
+        MsgProps {
+            styles: msg.styles.clone(),
+            urgency: msg.urgency,
+            ttl_ms: msg.ttl_ms,
+        }
+    }
+
+    /// JSON để lưu; `None` nếu mặc định (không cần dòng).
+    fn encode(&self) -> Result<Option<String>> {
+        if *self == MsgProps::default() {
+            Ok(None)
+        } else {
+            to_json(self).map(Some)
+        }
+    }
+
+    /// JSON hỏng → mặc định (không làm hỏng cả trang tin).
+    fn decode(s: Option<&str>) -> Self {
+        s.and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_default()
+    }
+}
+
+/// Ghi (`Some`) hoặc xoá (`None`) thuộc tính phụ của dòng `seq`.
+fn set_props(conn: &Connection, seq: i64, props: Option<&str>) -> Result<()> {
+    match props {
+        Some(p) => conn
+            .prepare_cached(
+                "INSERT INTO message_props (seq, props) VALUES (?1, ?2)
+                 ON CONFLICT(seq) DO UPDATE SET props = excluded.props",
+            )?
+            .execute(params![seq, p])?,
+        None => conn
+            .prepare_cached("DELETE FROM message_props WHERE seq = ?1")?
+            .execute([seq])?,
+    };
+    Ok(())
+}
+
+/// Giữ các trường chỉ bên gửi biết (id album, kích thước video) khi bản từ máy chủ thiếu chúng.
+fn merge_sticky(old: &Content, new: &mut Content) {
+    match (old, new) {
+        (
+            Content::Image {
+                group_layout_id: old_layout,
+                width: old_w,
+                height: old_h,
+                ..
+            },
+            Content::Image {
+                group_layout_id,
+                width,
+                height,
+                ..
+            },
+        ) => {
+            if group_layout_id.is_none() {
+                group_layout_id.clone_from(old_layout);
+            }
+            if width.is_none() || height.is_none() {
+                *width = *old_w;
+                *height = *old_h;
+            }
+        }
+        (
+            Content::Video {
+                width: old_w,
+                height: old_h,
+                ..
+            },
+            Content::Video { width, height, .. },
+        ) if width.is_none() || height.is_none() => {
+            *width = *old_w;
+            *height = *old_h;
+        }
+        _ => {}
+    }
+}
+
+/// Hội thoại đã bị "xoá" sau thời điểm `sent_at_ms` → tin này không được nạp lại.
+fn cleared_after(conn: &Connection, thread_id: &str, sent_at_ms: i64) -> Result<bool> {
+    let cleared: Option<i64> = conn
+        .prepare_cached("SELECT cleared_at_ms FROM thread_flags WHERE thread_id = ?1")?
+        .query_row([thread_id], |r| r.get(0))
+        .optional()?;
+    Ok(cleared.is_some_and(|c| c > 0 && sent_at_ms <= c))
+}
 
 /// Dòng thô; JSON/thời điểm giải mã ngoài closure của rusqlite để lỗi ra `Error::Data`.
 pub(super) struct MessageRow {
@@ -78,6 +179,8 @@ pub(super) struct MessageRow {
     sent_at_ms: i64,
     /// 0 = đã gửi, 1 = chờ gửi, 2 = gửi lỗi.
     pending: i64,
+    /// JSON `MsgProps` (NULL = mặc định).
+    props: Option<String>,
 }
 
 impl MessageRow {
@@ -98,6 +201,7 @@ impl MessageRow {
             recalled: r.get(at + 11)?,
             sent_at_ms: r.get(at + 12)?,
             pending: r.get(at + 13)?,
+            props: r.get(at + 14)?,
         })
     }
 
@@ -110,10 +214,11 @@ impl MessageRow {
     }
 
     pub(super) fn into_message(self) -> Result<Message> {
+        let props = MsgProps::decode(self.props.as_deref());
         Ok(Message {
-            styles: Vec::new(),
-            ttl_ms: None,
-            urgency: Default::default(),
+            styles: props.styles,
+            ttl_ms: props.ttl_ms,
+            urgency: props.urgency,
             thread_kind: kind_from_str(&self.thread_kind)?,
             content: from_json(&self.content, "content")?,
             quote: self
@@ -156,6 +261,7 @@ struct Encoded {
     reactions: String,
     sent_at_ms: i64,
     fts_body: String,
+    props: Option<String>,
 }
 
 fn encode(msg: &Message) -> Result<Encoded> {
@@ -169,6 +275,7 @@ fn encode(msg: &Message) -> Result<Encoded> {
             reactions,
             sent_at_ms,
             fts_body: String::new(),
+            props: None,
         });
     }
     Ok(Encoded {
@@ -178,6 +285,7 @@ fn encode(msg: &Message) -> Result<Encoded> {
         reactions,
         sent_at_ms,
         fts_body: search::searchable_text(&msg.content),
+        props: MsgProps::of(msg).encode()?,
     })
 }
 
@@ -214,13 +322,33 @@ fn insert_in(
     if seq_of(conn, &msg.id)?.is_some() {
         return Ok(InsertOutcome::Duplicate);
     }
-    let enc = encode(msg)?;
+    // Tin thuộc phần hội thoại mình đã xoá (vd lịch sử nạp lại) → bỏ qua.
+    if !pending && cleared_after(conn, &msg.thread_id, ts_to_ms(msg.sent_at))? {
+        return Ok(InsertOutcome::Duplicate);
+    }
+    let mut enc = encode(msg)?;
     let has_client_id = msg.is_self && !msg.client_id.is_empty();
 
     if has_client_id && let Some((seq, _)) = pending_of(conn, &msg.thread_id, &msg.client_id)? {
         if pending {
             // Cùng một bản chờ gửi được chèn hai lần.
             return Ok(InsertOutcome::Duplicate);
+        }
+        // Bản từ máy chủ có thể thiếu thứ chỉ bên gửi biết (id album, cỡ video, kiểu chữ...).
+        let old: Option<String> = conn
+            .prepare_cached("SELECT content FROM messages WHERE seq = ?1")?
+            .query_row([seq], |r| r.get(0))
+            .optional()?;
+        if !msg.recalled
+            && let Some(old) = old
+                .as_deref()
+                .and_then(|o| serde_json::from_str::<Content>(o).ok())
+        {
+            let mut content = msg.content.clone();
+            merge_sticky(&old, &mut content);
+            if content != msg.content {
+                enc.content = to_json(&content)?;
+            }
         }
         // Bản từ máy chủ của tin đang chờ → xác nhận dòng chờ.
         conn.prepare_cached(
@@ -244,6 +372,10 @@ fn insert_in(
             enc.reactions,
         ])?;
         search::fts_set(conn, seq, &enc.fts_body)?;
+        // Thuộc tính phụ: bản máy chủ có thì ghi đè; không có thì giữ của bản chờ (trừ thu hồi).
+        if enc.props.is_some() || msg.recalled {
+            set_props(conn, seq, enc.props.as_deref())?;
+        }
         threads::bump_activity(conn, &msg.thread_id, enc.sent_at_ms)?;
         return Ok(InsertOutcome::Confirmed);
     }
@@ -273,6 +405,9 @@ fn insert_in(
     ])?;
     let seq = conn.last_insert_rowid();
     search::fts_set(conn, seq, &enc.fts_body)?;
+    if enc.props.is_some() {
+        set_props(conn, seq, enc.props.as_deref())?;
+    }
     threads::bump_activity(conn, &msg.thread_id, enc.sent_at_ms)?;
     if count_unread && !msg.is_self {
         conn.prepare_cached("UPDATE threads SET unread_count = unread_count + 1 WHERE id = ?1")?
@@ -439,6 +574,7 @@ impl Store {
             params![seq, to_json(&recalled_placeholder())?],
         )?;
         search::fts_remove(&tx, seq)?;
+        set_props(&tx, seq, None)?;
         tx.commit()?;
         Ok(true)
     }

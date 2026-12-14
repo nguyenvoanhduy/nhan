@@ -26,9 +26,10 @@ use nhan_core::session::SessionStore;
 use nhan_core::store::{MessageCursor, Store};
 use nhan_core::{Core, QrEvent};
 use shared::model::{
-    BoardItem, Conversation, FoundUser, FriendRequest, Gender, Group, GroupSettings, Label,
-    Mention, Message, NewPoll, OutgoingFile, PollDetail, Settings, StickerInfo, ThreadKind, User,
-    UserProfile,
+    BoardItem, Conversation, FoundUser, FriendRequest, Gender, Group, GroupInvite, GroupLinkInfo,
+    GroupSettings, Label, LinkPreview, Mention, Message, MuteFor, NewPoll, NewReminder,
+    OutgoingFile, PollDetail, QuickMessage, ReminderItem, SendOptions, Settings, StickerInfo,
+    ThreadKind, User, UserProfile,
 };
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::broadcast::error::RecvError;
@@ -890,6 +891,201 @@ impl Backend for RealBackend {
         options: Vec<String>,
     ) -> BoxFut<'_, BResult<PollDetail>> {
         self.run_core(move |core| async move { core.add_poll_options(poll_id, &options).await })
+    }
+
+    // ---------------------------------------------------------------- Phase 6.7
+
+    fn send_message_with(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        text: &str,
+        quote: Option<Message>,
+        mentions: Vec<Mention>,
+        opts: SendOptions,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let (thread_id, text) = (thread_id.to_owned(), text.to_owned());
+        self.run_core(move |core| async move {
+            core.send_message_with(&thread_id, kind, &text, quote.as_ref(), &mentions, &opts)
+                .await
+        })
+    }
+
+    fn delete_conversation(&self, thread_id: &str, kind: ThreadKind) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(move |core| async move { core.delete_conversation(&thread_id, kind).await })
+    }
+
+    fn set_marked_unread(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        marked: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(
+            move |core| async move { core.set_marked_unread(&thread_id, kind, marked).await },
+        )
+    }
+
+    fn set_archived(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        archived: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(
+            move |core| async move { core.set_archived(&thread_id, kind, archived).await },
+        )
+    }
+
+    fn set_hidden(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        hidden: bool,
+    ) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(move |core| async move { core.set_hidden(&thread_id, kind, hidden).await })
+    }
+
+    fn hidden_pin_set(&self) -> bool {
+        self.core().is_ok_and(|c| c.hidden_pin_set())
+    }
+
+    fn set_hidden_pin(&self, pin: &str) -> BoxFut<'_, BResult<()>> {
+        let pin = pin.to_owned();
+        self.run_core(move |core| async move { core.set_hidden_pin(&pin).await })
+    }
+
+    fn reset_hidden_pin(&self) -> BoxFut<'_, BResult<()>> {
+        self.run_core(move |core| async move { core.reset_hidden_pin().await })
+    }
+
+    fn verify_hidden_pin(&self, pin: &str) -> bool {
+        self.core().is_ok_and(|c| c.verify_hidden_pin(pin))
+    }
+
+    fn set_auto_delete(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        ttl_ms: Option<u64>,
+    ) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(
+            move |core| async move { core.set_auto_delete(&thread_id, kind, ttl_ms).await },
+        )
+    }
+
+    fn mute_for(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        duration: MuteFor,
+    ) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(move |core| async move { core.mute_for(&thread_id, kind, duration).await })
+    }
+
+    fn quick_messages(&self) -> Vec<QuickMessage> {
+        self.core()
+            .ok()
+            .and_then(|c| c.quick_messages().ok())
+            .unwrap_or_default()
+    }
+
+    fn save_quick_message(
+        &self,
+        id: Option<i64>,
+        keyword: &str,
+        text: &str,
+    ) -> BoxFut<'_, BResult<()>> {
+        let (keyword, text) = (keyword.to_owned(), text.to_owned());
+        self.run_core(move |core| async move { core.save_quick_message(id, &keyword, &text).await })
+    }
+
+    fn remove_quick_message(&self, id: i64) -> BoxFut<'_, BResult<()>> {
+        self.run_core(move |core| async move { core.remove_quick_message(id).await })
+    }
+
+    fn link_preview(&self, url: &str) -> BoxFut<'_, BResult<Option<LinkPreview>>> {
+        let url = url.to_owned();
+        self.run_core(move |core| async move { core.link_preview(&url).await })
+    }
+
+    fn send_link(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        url: &str,
+        text: Option<String>,
+    ) -> BoxFut<'_, BResult<Message>> {
+        let (thread_id, url) = (thread_id.to_owned(), url.to_owned());
+        self.run_core(move |core| async move { core.send_link(&thread_id, kind, &url, text).await })
+    }
+
+    fn group_invites(&self) -> BoxFut<'_, BResult<Vec<GroupInvite>>> {
+        self.run_core(move |core| async move { core.group_invites().await })
+    }
+
+    fn respond_group_invite(&self, group_id: &str, accept: bool) -> BoxFut<'_, BResult<()>> {
+        let group_id = group_id.to_owned();
+        self.run_core(move |core| async move { core.respond_group_invite(&group_id, accept).await })
+    }
+
+    fn group_link_info(&self, link: &str) -> BoxFut<'_, BResult<GroupLinkInfo>> {
+        let link = link.to_owned();
+        self.run_core(move |core| async move { core.group_link_info(&link).await })
+    }
+
+    fn join_group_link(&self, link: &str) -> BoxFut<'_, BResult<bool>> {
+        let link = link.to_owned();
+        self.run_core(move |core| async move { core.join_group_link(&link).await })
+    }
+
+    fn reject_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let user_id = user_id.to_owned();
+        self.run_core(move |core| async move { core.reject_friend_request(&user_id).await })
+    }
+
+    fn undo_friend_request(&self, user_id: &str) -> BoxFut<'_, BResult<()>> {
+        let user_id = user_id.to_owned();
+        self.run_core(move |core| async move { core.undo_friend_request(&user_id).await })
+    }
+
+    fn reminders(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+    ) -> BoxFut<'_, BResult<Vec<ReminderItem>>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(move |core| async move { core.reminders(&thread_id, kind).await })
+    }
+
+    fn create_reminder(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        reminder: NewReminder,
+    ) -> BoxFut<'_, BResult<()>> {
+        let thread_id = thread_id.to_owned();
+        self.run_core(
+            move |core| async move { core.create_reminder(&thread_id, kind, reminder).await },
+        )
+    }
+
+    fn remove_reminder(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        reminder_id: &str,
+    ) -> BoxFut<'_, BResult<()>> {
+        let (thread_id, reminder_id) = (thread_id.to_owned(), reminder_id.to_owned());
+        self.run_core(move |core| async move {
+            core.remove_reminder(&thread_id, kind, &reminder_id).await
+        })
     }
 }
 

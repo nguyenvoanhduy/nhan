@@ -9,6 +9,8 @@
 //! - `extras` (Phase 6.5): tên gợi nhớ (`aliases`), cài đặt nhóm (`group_settings`), thẻ phân
 //!   loại (kv [`LABELS_KEY`]), tra nhóm của bình chọn.
 //! - `threads`: siêu dữ liệu hội thoại (`threads`) và `list_conversations`.
+//! - `flags` (Phase 6.7): cờ hội thoại (`thread_flags`: lưu trữ, ẩn, đánh dấu chưa đọc, tin tự
+//!   xoá, tắt thông báo có hạn, "đã xoá hội thoại"), tin nhắn nhanh (kv [`QUICK_MESSAGES_KEY`]).
 //! - `messages`: tin nhắn (chèn idempotent, tin chờ gửi → xác nhận, thu hồi, xoá, reaction, phân trang).
 //! - `search`: FTS5 trên chữ đã bỏ dấu tiếng Việt (`fold_vietnamese`).
 //!
@@ -17,6 +19,7 @@
 
 mod contacts;
 mod extras;
+mod flags;
 mod messages;
 mod schema;
 mod search;
@@ -34,6 +37,7 @@ use shared::model::{Settings, ThreadKind};
 use crate::{Error, Result};
 
 pub use extras::{LABELS_KEY, StoredLabels};
+pub use flags::QUICK_MESSAGES_KEY;
 pub use messages::{InsertOutcome, MessageCursor};
 pub use schema::SCHEMA_VERSION;
 pub use search::fold_vietnamese;
@@ -134,6 +138,8 @@ impl Store {
              DELETE FROM friend_requests;
              DELETE FROM aliases;
              DELETE FROM group_settings;
+             DELETE FROM message_props;
+             DELETE FROM thread_flags;
              DELETE FROM kv WHERE key <> '{SETTINGS_KEY}';
              COMMIT;
              VACUUM;"
@@ -185,6 +191,11 @@ impl Store {
 /// Thời điểm → mili-giây UTC (bỏ phần dưới mili-giây).
 pub(crate) fn ts_to_ms(ts: Timestamp) -> i64 {
     (ts.unix_timestamp_nanos() / 1_000_000) as i64
+}
+
+/// Bây giờ (mili-giây UTC).
+pub(crate) fn now_ms() -> i64 {
+    ts_to_ms(time::OffsetDateTime::now_utc())
 }
 
 /// Mili-giây UTC → thời điểm (offset UTC).

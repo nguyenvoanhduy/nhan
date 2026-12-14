@@ -114,8 +114,8 @@ fn video_voice_gif() {
     assert_eq!(
         content_from_raw("chat.video.msg", &c),
         Content::Video {
-            height: None,
-            width: None,
+            height: Some(720),
+            width: Some(1280),
             url: "https://video.example.invalid/v.mp4".into(),
             thumb_url: Some("https://video.example.invalid/v.jpg".into()),
             duration_ms: Some(15500),

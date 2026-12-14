@@ -11,7 +11,8 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use serde_json::{Value, json};
 use shared::model::{
     Content, Conversation, FoundUser, FriendRequest, Group, Mention, Message, OutgoingFile,
-    Reaction, SendStatus, Settings, StickerInfo, ThreadId, ThreadKind, User, UserId,
+    Reaction, SendOptions, SendStatus, Settings, StickerInfo, TextStyle, ThreadId, ThreadKind,
+    User, UserId,
 };
 use time::OffsetDateTime;
 use tokio::sync::{broadcast, mpsc};
@@ -79,6 +80,8 @@ mod group_admin;
 mod local_media;
 // Phase 6.6: album, video, tin thoại.
 mod media_send;
+// Phase 6.7: cờ hội thoại, tin nhắn nhanh, link, lời mời nhóm, nhắc hẹn.
+mod conv_tools;
 mod profile;
 
 /// Lõi ứng dụng; nhân bản rẻ (Arc).
@@ -111,6 +114,11 @@ struct Inner {
     media: Option<MediaCache>,
     /// Bình chọn → nhóm (biết được từ tin, bảng tin, lúc tạo).
     poll_groups: Mutex<HashMap<u64, ThreadId>>,
+    /// Hash MD5 của mã PIN trò chuyện ẩn (từ `getHiddenConversations` / lúc đặt). Chỉ trong bộ
+    /// nhớ, không ghi đĩa, không log.
+    hidden_pin: Mutex<Option<String>>,
+    /// Kết quả `parseLink` gần đây (theo URL).
+    link_cache: Mutex<HashMap<String, conv_tools::CachedLink>>,
 }
 
 fn now() -> OffsetDateTime {
@@ -185,6 +193,8 @@ impl Core {
                     .map(|p| MediaCache::new(p.media_cache_dir.clone())),
                 paths,
                 poll_groups: Mutex::new(HashMap::new()),
+                hidden_pin: Mutex::new(None),
+                link_cache: Mutex::new(HashMap::new()),
             }),
         }
     }
@@ -284,6 +294,8 @@ impl Core {
         {
             let _ = z.logout().await;
         }
+        *lock(&self.inner.hidden_pin) = None;
+        lock(&self.inner.link_cache).clear();
         self.inner.sessions.clear()?;
         if wipe_data {
             lock(&self.inner.store).wipe()?;
@@ -397,6 +409,9 @@ impl Core {
             })?,
             Err(e) => tracing::warn!("không lấy được hội thoại ghim: {e}"),
         }
+
+        // Phase 6.7: cờ hội thoại, tắt thông báo, tin nhắn nhanh (lỗi từng phần chỉ ghi log).
+        self.sync_conversation_flags(&zalo).await;
 
         self.emit(AppEvent::ContactsChanged);
         self.emit(AppEvent::ConversationsChanged);
@@ -713,10 +728,13 @@ impl Core {
     /// Hội thoại đang mở trên màn hình (tin tới không tăng chưa đọc); mở thì đánh dấu đã đọc.
     pub fn set_open_thread(&self, thread_id: Option<&str>) -> Result<()> {
         *lock(&self.inner.open_thread) = thread_id.map(str::to_owned);
-        if let Some(t) = thread_id
-            && self.with_store(|s| s.mark_read(t))?
-        {
-            self.emit(AppEvent::ConversationsChanged);
+        if let Some(t) = thread_id {
+            let read = self.with_store(|s| s.mark_read(t))?;
+            // Mở hội thoại "đánh dấu chưa đọc" → bỏ dấu (như Zalo), báo máy chủ ở nền.
+            let unmarked = self.unmark_unread_on_open(t)?;
+            if read || unmarked {
+                self.emit(AppEvent::ConversationsChanged);
+            }
         }
         Ok(())
     }
@@ -745,7 +763,29 @@ impl Core {
         quote: Option<&Message>,
         mentions: &[Mention],
     ) -> Result<Message> {
-        // Chỉ bỏ khoảng trắng cuối để không lệch vị trí @nhắc tên.
+        self.send_message_with(
+            thread_id,
+            kind,
+            text,
+            quote,
+            mentions,
+            &SendOptions::default(),
+        )
+        .await
+    }
+
+    /// Như [`Self::send_message`], kèm kiểu chữ / mức độ / tự huỷ (Phase 6.7). Đoạn kiểu chữ
+    /// nằm ngoài chữ (theo UTF-16) bị cắt bớt hoặc bỏ.
+    pub async fn send_message_with(
+        &self,
+        thread_id: &str,
+        kind: ThreadKind,
+        text: &str,
+        quote: Option<&Message>,
+        mentions: &[Mention],
+        opts: &SendOptions,
+    ) -> Result<Message> {
+        // Chỉ bỏ khoảng trắng cuối để không lệch vị trí @nhắc tên / kiểu chữ.
         let text = text.trim_end();
         if text.trim().is_empty() {
             return Err(Error::Data("tin nhắn rỗng".into()));
@@ -768,11 +808,19 @@ impl Core {
         if kind == ThreadKind::Group {
             pending.mentions = mentions.to_vec();
         }
+        pending.styles = clamp_styles(&opts.styles, text);
+        pending.urgency = opts.urgency;
+        pending.ttl_ms = opts.ttl_ms.filter(|t| *t > 0);
         self.show_pending(&pending)?;
 
         let raw_quote = quote.map(raw_for_quote);
         let content = MessageContent {
             mentions: raw_mentions(&pending.mentions),
+            styles: pending.styles.iter().map(mapping::style_to_raw).collect(),
+            urgency: mapping::urgency_to_raw(pending.urgency),
+            ttl: pending
+                .ttl_ms
+                .map_or(0, |t| i64::try_from(t).unwrap_or(i64::MAX)),
             ..MessageContent::new(text)
         };
         let sent = zalo
@@ -1173,7 +1221,9 @@ impl Core {
             .await?;
         self.with_store(|s| {
             ensure_thread(s, thread_id, kind)?;
-            s.set_muted(thread_id, muted)
+            s.set_muted(thread_id, muted)?;
+            // `set_muted` = tắt vô thời hạn / bật lại: bỏ hạn tắt có thời hạn (Phase 6.7).
+            s.set_muted_until(thread_id, None)
         })?;
         self.emit(AppEvent::ConversationsChanged);
         Ok(())
@@ -1189,7 +1239,8 @@ impl Core {
             .take(SEEN_BATCH)
             .map(raw_for_quote)
             .collect();
-        if self.with_store(|s| s.mark_read(thread_id))? {
+        let read = self.with_store(|s| s.mark_read(thread_id))?;
+        if read || self.unmark_unread_on_open(thread_id)? {
             self.emit(AppEvent::ConversationsChanged);
         }
         let Some(first) = msgs.first() else {
@@ -1232,12 +1283,18 @@ impl Core {
                 message_id: failed.id.clone(),
             });
         }
-        self.send_message(
+        let opts = SendOptions {
+            styles: failed.styles.clone(),
+            urgency: failed.urgency,
+            ttl_ms: failed.ttl_ms,
+        };
+        self.send_message_with(
             &failed.thread_id,
             failed.thread_kind,
             text,
             quote.as_ref(),
             &failed.mentions,
+            &opts,
         )
         .await
     }
@@ -1727,6 +1784,19 @@ impl Error {
 }
 
 /// `@nhắc tên` của giao diện → dạng `zproto` (`uid == "-1"` là @Tất cả, `type` 1).
+/// Cắt các đoạn kiểu chữ về trong `[0, độ dài UTF-16 của text)`; bỏ đoạn rỗng / nằm ngoài.
+fn clamp_styles(styles: &[TextStyle], text: &str) -> Vec<TextStyle> {
+    let total = u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX);
+    styles
+        .iter()
+        .filter(|s| s.start < total && s.len > 0)
+        .map(|s| TextStyle {
+            len: s.len.min(total - s.start),
+            ..*s
+        })
+        .collect()
+}
+
 fn raw_mentions(mentions: &[Mention]) -> Vec<zproto::types::Mention> {
     mentions
         .iter()
@@ -1940,6 +2010,19 @@ mod tests {
         for bad in ["", "abc", "0901x34567", "123", "+", "12345678901234567"] {
             assert!(normalize_phone_input(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn styles_clamped_to_text() {
+        use shared::model::StyleKind;
+        let st = |start, len| TextStyle {
+            start,
+            len,
+            kind: StyleKind::Bold,
+        };
+        // "a😀b" = 4 đơn vị UTF-16.
+        let out = clamp_styles(&[st(0, 1), st(1, 10), st(4, 1), st(2, 0)], "a😀b");
+        assert_eq!(out, vec![st(0, 1), st(1, 3)]);
     }
 
     #[test]

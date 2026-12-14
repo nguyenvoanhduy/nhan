@@ -479,6 +479,61 @@ Media trên máy (không phải API Zalo): ảnh hiển thị được tải **k
 (tối đa 20 MB/tệp, 3 luồng song song, lỗi thì thử lại sau 10 phút). Webview desktop đọc qua URL tương đối
 `/nhan-media/<tên tệp>` (asset handler `nhan-media` của Dioxus, tên tệp chỉ `[A-Za-z0-9._-]`).
 
+### 6.8 Phase 6.7: kiểu chữ, cờ hội thoại, tin nhắn nhanh, link, lời mời nhóm, nhắc hẹn
+Nguồn: `apis/*.js` của zca-js 2.4.0. Code: `zproto/src/api/conv.rs`, kiểu ở `zproto/src/types/conv.rs`; nhận kiểu chữ /
+mức độ / album ở `RawMessage::{text_styles, urgency_level, group_layout_id}`. "Live" = gọi thật **chỉ đọc** bằng tài khoản
+phụ ngày 2026-12-14 (`cargo test -p zproto --test live_phase67 -- --ignored --nocapture`, chỉ in số lượng/cờ/mã lỗi).
+Không có lệnh ghi nào được gọi live.
+
+| API | Method & URL | Tham số | Response chính |
+|---|---|---|---|
+| deleteChat | POST `chat[0]/api/message/deleteconver` (1-1, `toid`) / `group[0]/api/group/deleteconver` (nhóm, `grid`) | `{toid\|grid, cliMsgId: "<số>", conver: {ownerId, cliMsgId, globalMsgId} (tin **gửi** cuối), onlyMe: 1, imei}` | `{status}`. Nhắn: tin cuối = tin đã gửi (không pending/local) mới nhất trong 50 tin gần nhất; xoá cục bộ + mốc `cleared_at` |
+| getUnreadMark | GET `conversation[0]/api/conv/getUnreadMark` | `{}` | `data` là **chuỗi JSON lồng** `{data: {convsUser:[{id, cliMsgId, fromUid, ts}], convsGroup:[...], status}}`. **Live**: decode OK (0/0) |
+| addUnreadMark / removeUnreadMark | POST `conversation[0]/api/conv/{add,remove}UnreadMark` | `{param: JSON{convsGroup:[...], convsUser:[...], imei}}` — add: `{id, cliMsgId: now, fromUid: "0", ts: now}`; remove: `convsGroup/convsUser` là **mảng id**, kèm `convsGroupData/convsUserData:[{id, ts}]` | `{data: {updateId}, status}` |
+| getArchivedChatList | GET `label[0]/api/archivedchat/list` | `{version: 1, imei}` | `{items: [...], version}`. **Live**: 0 mục → **dạng phần tử chưa biết**; Nhắn đọc khoan dung (chuỗi `"u<id>"/"g<id>"` hoặc object `{id\|threadId\|thread_id\|convId, type\|isGroup}`) |
+| updateArchivedChatList | POST `label[0]/api/archivedchat/update` | `{actionType: 0 lưu / 1 bỏ, ids: [{id, type: 0 user / 1 group}], imei, version: now}` | `{needResync, version}` |
+| getHiddenConversations | GET `conversation[0]/api/hiddenconvers/get-all` | `{imei}` | `{pin: md5 hex hoặc "", threads: [{is_group: 0/1, thread_id}]}`. **Live**: decode OK, chưa đặt PIN, 0 hội thoại |
+| setHiddenConversations | POST `conversation[0]/api/hiddenconvers/add-remove` | ẩn: `{add_threads: JSON[{thread_id, is_group}], del_threads: "[]", imei}`; bỏ ẩn: ngược lại | `""` |
+| updateHiddenConversPin | GET `conversation[0]/api/hiddenconvers/update-pin` | `{new_pin: md5(pin 4 số) hex thường, imei}` | `""` |
+| resetHiddenConversPin | GET `conversation[0]/api/hiddenconvers/reset` | `{}` | `""` — xoá PIN **và** bỏ ẩn mọi hội thoại |
+| getAutoDeleteChat | GET `conversation[0]/api/conv/autodelete/getConvers` | `{}` | `{convers: [{destId, isGroup, ttl, createdAt}]}`. **Live**: decode OK (0) |
+| updateAutoDeleteChat | POST `conversation[0]/api/conv/autodelete/updateConvers` | `{threadId, isGroup: 0/1, ttl: 0 \| 86400000 \| 604800000 \| 1209600000, clientLang}` | `""` |
+| getMute | GET `profile[0]/api/social/profile/getmute` | `{imei}` | `{chatEntries: {<id>: {duration, startTime, systemTime, currentTime, muteMode}}, groupChatEntries: {...}}`. **Live**: decode OK (0/0) |
+| getQuickMessageList | GET `quick_message[0]/api/quickmessage/list` | `{version: 0, lang: 0, imei}` | `{cursor, version, items: [{id, keyword, type, createdTime, lastModified, message: {title, params}, media}]}`. **Live**: 1 mục (type 0), version 1 |
+| addQuickMessage | GET `quick_message[0]/api/quickmessage/create` | `{keyword, message: {title, params: ""}, type: 0, imei}` | `{items: [QuickMessage], version}` |
+| updateQuickMessage | GET `quick_message[0]/api/quickmessage/update` | `{itemId, keyword, message, type: 0, imei}` | như trên |
+| removeQuickMessage | GET `quick_message[0]/api/quickmessage/delete` | `{itemIds: [id], imei}` | `{itemIds, version}` |
+| parseLink | GET `file[0]/api/message/parselink` | `{link, version: 1, imei}` | `{data: {thumb, title, desc, src, href, media: {type, count, mediaTitle, artist, streamUrl, stream_icon}, stream_icon}, error_maps: {}}`. **Live** (rust-lang.org): đủ title/desc/thumb/src/href |
+| sendLink | POST `chat[0]/api/message/link` (1-1) / `group[0]/api/group/sendlink` | `{msg (= text, thêm link nếu text chưa chứa), href, src, title, desc, thumb, type: 2, media: JSON, ttl, clientId}` + 1-1 `{toId, mentionInfo: ""}` / nhóm `{grid, imei}` | `{msgId}` |
+| getGroupInviteBoxList | GET `group[0]/api/group/inv-box/list` | `{mpage: 1, page, invPerPage: 12, mcount: 10, lastGroupId: null, avatar_size: 120, member_avatar_size: 120}` | `{invitations: [{groupInfo, inviterInfo, grCreatorInfo, expiredTs, type}], total, hasMore}`. **Live**: decode OK (0, hasMore false) |
+| joinGroupInviteBox | GET `group[0]/api/group/inv-box/join` | `{grid, lang}` | `""` |
+| deleteGroupInviteBox | GET `group[0]/api/group/inv-box/mdel-inv` | `{invitations: JSON[{grid}], block: 0/1}` | `{delInvitaionIds (sic), errMap}` |
+| getGroupLinkInfo | GET `group[0]/api/group/link/ginfo` | `{link, avatar_size: 120, member_avatar_size: 120, mpage: 1}` | `GroupInfo` (kèm `currentMems`, `setting.joinAppr`) |
+| joinGroupLink | GET `group[0]/api/group/link/join` | `{link, clientLang}` | `""`; mã **240** = đã gửi yêu cầu, chờ duyệt; **178** = đã là thành viên |
+| rejectFriendRequest / undoFriendRequest | POST `friend[0]/api/friend/{reject,undo}` | `{fid}` | `""` |
+| getListReminder | GET `group_board[0]/api/board/oneone/list` (1-1) / `.../board/listReminder` (nhóm) | `{objectData: JSON{uid\|group_id, board_type: 1, page, count, last_id: 0, last_type: 0}}` (+ `imei` với nhóm) | mảng `ReminderUser`/`ReminderGroup` (có thể là chuỗi JSON). **Live** 1-1 (hội thoại chưa có nhắc hẹn): lỗi API **-1** → Nhắn coi là danh sách rỗng (chỉ với 1-1). Nhóm chưa live (tài khoản phụ không ở nhóm nào) |
+| createReminder | POST `group_board[0]/api/board/oneone/create` (1-1) / `.../board/topic/createv2` (nhóm) | 1-1: `{objectData: JSON{toUid, type: 0, color: -16245706, emoji: "⏰", startTime, duration: -1, params: {title}, needPin: false, repeat, creatorUid, src: 1}, imei}`; nhóm: `{grid, type: 0, color, emoji, startTime, duration: -1, params: JSON{title}, repeat, src: 1, imei, pinAct: 0}` | `Reminder` (1-1: `{reminderId, creatorUid, toUid, ...}`; nhóm: `{id, creatorId, groupId, ...}`) |
+| removeReminder | POST `group_board[0]/api/board/oneone/remove` `{uid, reminderId}` / `.../board/topic/remove` `{grid, topicId, imei}` | | `""` |
+
+Kiểu chữ & mức độ khi **gửi** đã có từ Phase 6.4 (`textProperties` + `metaData.urgency`; `ttl` ms). Lặp lại nhắc hẹn: 0 không,
+1 ngày, 2 tuần, 3 tháng. `sendMessage` album: mọi ảnh cùng `groupLayoutId` (Nhắn: client id ảnh đầu), `idInGroup`, `totalItemInGroup`.
+
+Điểm **đoán / chưa kiểm chứng**:
+- Tin **nhận**: kiểu chữ tìm `textProperties` (chuỗi JSON `{styles:[{start,len,st}]}`) hoặc mảng `styles` có `st` ở gốc tin,
+  `content` (kể cả `params`) và `propertyExt`, sâu ≤ 3 tầng; mức độ = khoá `urgency` (1/2) ở cùng các chỗ (`metaData`);
+  `groupLayoutId` tìm sâu ≤ 4 tầng (kể cả `extMsgProp`/`params` dạng chuỗi JSON). Video nhận: kích thước ở
+  `params.width/height` hoặc `video_width/video_height`.
+- `getMute`: đoán `startTime` + `duration` tính **giây** (`startTime` > 1e11 coi là ms); `duration` < 0 = tắt mãi mãi.
+- Không thấy event WebSocket nào cho cờ hội thoại trong `listen.js` → chỉ đồng bộ lúc `sync_all`.
+- `getGroupInviteBoxList` không có thời điểm mời (chỉ `expiredTs`) → `GroupInvite.invited_at` luôn `None`.
+
+Quy tắc phía Nhắn (không phải giao thức):
+- PIN hội thoại ẩn: 4 chữ số; chỉ giữ **md5 trong bộ nhớ** (từ `getHiddenConversations` hoặc lúc đặt), so khớp cục bộ, không
+  ghi log/đĩa. Mở app offline trước khi đồng bộ → `verify_hidden_pin` trả `false`. Ẩn hội thoại cần đã đặt PIN.
+- Badge (`total_unread`): bỏ hội thoại tắt thông báo (hết hạn thì tính lại) và hội thoại ẩn; hội thoại lưu trữ vẫn tính;
+  "đánh dấu chưa đọc" không có tin chưa đọc tính là 1. Mở hội thoại / đánh dấu đã xem tự bỏ đánh dấu (cả trên máy chủ).
+- Cờ lưu ở bảng `thread_flags`, thuộc tính tin (kiểu chữ, mức độ, tự huỷ) ở `message_props` (migration v4, bảng phụ).
+
 ## 7. Gửi file/ảnh
 
 ### 7.1 Giới hạn (từ `settings.features.sharefile`)

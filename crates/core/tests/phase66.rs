@@ -8,7 +8,7 @@ use serde_json::json;
 #[test]
 fn album_photo_is_plain_image() {
     // Đoán: ảnh trong album vẫn là `chat.photo`, `params` mang thêm groupLayoutId/idInGroup…
-    // Nhắn chưa gom album: mỗi ảnh vẫn là một tin ảnh riêng.
+    // `content_from_raw` chỉ dựng ảnh; id album gắn ở `message_from_raw` (Phase 6.7, xem phase67.rs).
     let c = json!({
         "title": "", "href": "https://img.example.invalid/a.jpg",
         "thumb": "https://img.example.invalid/a_t.jpg",
@@ -46,8 +46,9 @@ fn video_message() {
     assert_eq!(
         got,
         Content::Video {
-            height: None,
-            width: None,
+            // Phase 6.7: cỡ khung hình đọc từ `params.video_width/video_height` (đoán).
+            height: Some(1280),
+            width: Some(720),
             url: "https://v.example.invalid/x.mp4".into(),
             thumb_url: Some("https://v.example.invalid/x.jpg".into()),
             duration_ms: Some(5500),

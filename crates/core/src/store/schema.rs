@@ -102,6 +102,27 @@ const MIGRATIONS: &[&str] = &[
         settings  TEXT NOT NULL                   -- JSON GroupSettings
     ) STRICT;
     "#,
+    // v4 — Phase 6.7: thuộc tính phụ của tin (kiểu chữ, mức độ, tự huỷ) và cờ hội thoại (lưu trữ,
+    // ẩn, đánh dấu chưa đọc, tin tự xoá, tắt thông báo có hạn, mốc "đã xoá hội thoại").
+    // Bảng riêng (không ALTER) để chạy lại vô hại; `message_props` theo `messages.seq` (không đổi
+    // khi tin chờ gửi được xác nhận), xoá theo tin nhờ ON DELETE CASCADE.
+    r#"
+    CREATE TABLE IF NOT EXISTS message_props (
+        seq    INTEGER PRIMARY KEY NOT NULL REFERENCES messages (seq) ON DELETE CASCADE,
+        props  TEXT NOT NULL                       -- JSON {styles, urgency, ttl_ms}
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS thread_flags (
+        thread_id       TEXT PRIMARY KEY NOT NULL,
+        archived        INTEGER NOT NULL DEFAULT 0,
+        hidden          INTEGER NOT NULL DEFAULT 0,
+        marked_unread   INTEGER NOT NULL DEFAULT 0,
+        auto_delete_ms  INTEGER,
+        muted_until_ms  INTEGER,
+        -- "Xoá hội thoại" lúc này (ms): tin cũ hơn không được nạp lại, hội thoại ẩn khỏi danh
+        -- sách tới khi có tin mới hơn. 0 = chưa xoá.
+        cleared_at_ms   INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    "#,
 ];
 
 /// Phiên bản schema mà mã nguồn này tạo ra.
