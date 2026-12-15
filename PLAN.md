@@ -165,7 +165,7 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 - [x] Tìm kiếm tin nhắn offline (FTS5, không dấu); cài đặt: theme, thông báo, dung lượng cache, đăng xuất
   (thêm: tìm trong một hội thoại, chế độ tối, Enter/Ctrl+Enter để gửi)
 - **DoD:** e2e các luồng trên với tài khoản phụ — ✅ 2026-12-14 (người dùng thử trên app desktop)
-- Chưa có: nhóm đã rời lúc app tắt chưa tự xoá khi sync; nút xoá thành viên chưa kiểm quyền trưởng nhóm
+- Đã bổ sung sau: nhóm đã rời lúc app tắt tự xoá khi vắng ở 2 lần đồng bộ liên tiếp; thao tác thành viên theo quyền (Phase 6.5)
 
 ### Phase 6.5 — Hoàn thiện chức năng
 - [x] Media trên máy: cache ảnh nhận được (xem offline), "Lưu về máy" ảnh/tệp, mở thư mục chứa
@@ -198,8 +198,9 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 
 ### Phase 7 — Đóng gói & phát hành
 - [ ] `dx bundle` Windows (NSIS/MSI) · macOS (DMG) · Linux (AppImage/deb) với icon Nhắn
-  (Windows NSIS build được ở máy: `Nhan_0.1.0_x64-setup.exe` ~11 MB, chờ người dùng cài thử; macOS/Linux qua `release.yml`, chưa chạy)
-- [ ] GitHub Actions: CI 3 OS; release theo tag kèm `SHA256SUMS` (đã viết `ci.yml`, `release.yml`; chưa có repo GitHub để chạy)
+  (cả 3 OS đã build qua `release.yml`; chờ người dùng cài thử bản Windows + xác nhận banner thông báo; DMG mới có aarch64)
+- [x] GitHub Actions: CI 3 OS; release theo tag kèm `SHA256SUMS`
+  (✅ 2026-12-15: CI xanh macOS/Ubuntu/Windows; tag `v0.1.0` → bản nháp release đủ NSIS, MSI, DMG (aarch64), AppImage, deb + `SHA256SUMS`)
 - [x] README đầy đủ (ảnh chụp, cài đặt, cảnh báo rủi ro, disclaimer), CONTRIBUTING, SECURITY, issue templates
 - [ ] (Tuỳ chọn) tự cập nhật có kiểm tra SHA-256 + chữ ký Ed25519
 
