@@ -198,8 +198,9 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 
 ### Phase 7 — Đóng gói & phát hành
 - [ ] `dx bundle` Windows (NSIS/MSI) · macOS (DMG) · Linux (AppImage/deb) với icon Nhắn
-- [ ] GitHub Actions: CI 3 OS; release theo tag kèm `SHA256SUMS`
-- [ ] README đầy đủ (ảnh chụp, cài đặt, cảnh báo rủi ro, disclaimer), CONTRIBUTING, SECURITY, issue templates
+  (Windows NSIS build được ở máy: `Nhan_0.1.0_x64-setup.exe` ~11 MB, chờ người dùng cài thử; macOS/Linux qua `release.yml`, chưa chạy)
+- [ ] GitHub Actions: CI 3 OS; release theo tag kèm `SHA256SUMS` (đã viết `ci.yml`, `release.yml`; chưa có repo GitHub để chạy)
+- [x] README đầy đủ (ảnh chụp, cài đặt, cảnh báo rủi ro, disclaimer), CONTRIBUTING, SECURITY, issue templates
 - [ ] (Tuỳ chọn) tự cập nhật có kiểm tra SHA-256 + chữ ký Ed25519
 
 ### Phase 8 — Nghiên cứu (tuỳ chọn)
