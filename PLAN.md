@@ -188,12 +188,13 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 - Chưa có: nhóm album chính xác (đang đoán theo thời gian), video dọc bị cắt 16:9
 
 ### Phase 6.7 — Tiện ích hội thoại
-- [ ] Định dạng chữ (đậm, nghiêng, gạch, màu, cỡ, danh sách), tin quan trọng/khẩn cấp, tin tự huỷ
-- [ ] Xoá hội thoại, đánh dấu chưa đọc, lưu trữ, ẩn trò chuyện bằng mã PIN, tin tự xoá (1/7/14 ngày), tắt thông báo có thời hạn
-- [ ] Tin nhắn nhanh ("/từ khoá"), xem trước link khi soạn + gửi thẻ link
-- [ ] Lời mời vào nhóm, vào nhóm qua link; từ chối / thu hồi lời mời kết bạn
-- [ ] Nhắc hẹn (tạo, xem, xoá); album nhận diện chính xác (`groupLayoutId`); video dọc đúng tỉ lệ
-- **DoD:** người dùng thử các luồng trên với tài khoản phụ trên app desktop
+- [x] Định dạng chữ (đậm, nghiêng, gạch, màu, cỡ, danh sách), tin quan trọng/khẩn cấp, tin tự huỷ
+- [x] Xoá hội thoại, đánh dấu chưa đọc, lưu trữ, ẩn trò chuyện bằng mã PIN, tin tự xoá (1/7/14 ngày), tắt thông báo có thời hạn
+- [x] Tin nhắn nhanh ("/từ khoá"), xem trước link khi soạn + gửi thẻ link
+- [x] Lời mời vào nhóm, vào nhóm qua link; từ chối / thu hồi lời mời kết bạn
+- [x] Nhắc hẹn (tạo, xem, xoá); album nhận diện chính xác (`groupLayoutId`); video dọc đúng tỉ lệ
+- **DoD:** người dùng thử các luồng trên với tài khoản phụ trên app desktop — ✅ 2026-12-15 (người dùng cho đi tiếp)
+- Chưa có: sự kiện realtime cho tin nhắn nhanh / nhắc hẹn / lời mời nhóm đổi từ thiết bị khác; ô soạn hiển thị chữ đậm/cỡ chữ gần đúng
 
 ### Phase 7 — Đóng gói & phát hành
 - [ ] `dx bundle` Windows (NSIS/MSI) · macOS (DMG) · Linux (AppImage/deb) với icon Nhắn
