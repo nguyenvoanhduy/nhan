@@ -35,18 +35,25 @@ kho bảo mật của hệ điều hành; app không gửi dữ liệu đi đâu
 **Nhắn tin**
 - Chat **1-1 và nhóm** theo thời gian thực; tự kết nối lại khi mất mạng.
 - Trả lời/trích dẫn, **cảm xúc** (reaction), **thu hồi**, **xoá ở phía tôi**, **chuyển tiếp**, **@nhắc tên** (kể cả @Tất cả).
-- Ghim và tắt thông báo hội thoại; trạng thái **đang soạn tin** và **đã xem**.
+- **Định dạng chữ** (đậm, nghiêng, gạch, màu, cỡ chữ, danh sách), tin **quan trọng / khẩn cấp**, **tin tự huỷ**.
+- Ghim, **tắt thông báo có thời hạn**, **đánh dấu chưa đọc**, **lưu trữ**, **ẩn trò chuyện bằng mã PIN**,
+  **tin tự xoá** (1/7/14 ngày), xoá hội thoại, **thẻ phân loại** hội thoại; trạng thái **đang soạn tin** và **đã xem**.
+- **Tin nhắn nhanh** (gõ "/từ khoá"), **xem trước link** khi soạn, **nhắc hẹn**.
 - **Lịch sử offline** trong SQLite + **tìm kiếm toàn văn không dấu** ("tieng viet" tìm ra "tiếng Việt");
   tìm trong một hội thoại.
 
 **Ảnh, tệp, sticker**
 - Gửi ảnh/tệp bằng nút chọn, **kéo-thả** (thả vào khung tin = gửi ngay; thả vào ô soạn = đính kèm để xem trước)
-  hoặc **dán** ảnh từ clipboard.
-- Sticker picker; xem ảnh phóng to (lightbox); panel thông tin với lưới ảnh/video, tệp, link đã chia sẻ.
+  hoặc **dán** ảnh từ clipboard; nhiều ảnh gửi thành **album**, ảnh có **chú thích**.
+- Gửi **video** (có ảnh xem trước, thời lượng) và **tin nhắn thoại** (ghi âm ngay trong app).
+- Sticker picker; xem ảnh phóng to (lightbox); ảnh nhận được **lưu trên máy** để xem khi mất mạng; **Lưu về máy**.
+- Hiển thị **bình chọn** (bỏ phiếu, tạo, thêm phương án), **danh thiếp**, **vị trí**, **nhắc hẹn**.
 
 **Danh bạ & nhóm**
-- Danh bạ bạn bè **A–Z**, **lời mời kết bạn** (đồng ý/bỏ qua), **tìm người theo số điện thoại** và gửi lời mời.
-- **Tạo nhóm**, thêm/xoá thành viên, đổi tên, rời nhóm.
+- Danh bạ bạn bè **A–Z**, **lời mời kết bạn** (đồng ý/từ chối, thu hồi lời mời đã gửi), **tìm người theo số điện thoại**.
+- **Trang cá nhân**: tên gợi nhớ, huỷ kết bạn, chặn; sửa hồ sơ và ảnh đại diện của mình.
+- **Tạo nhóm**, thêm/xoá thành viên, đổi tên, rời nhóm; **quản trị nhóm** theo quyền trưởng/phó nhóm (cài đặt quyền,
+  duyệt thành viên, link mời, giải tán); **bảng tin nhóm** và thanh tin ghim; **lời mời vào nhóm**, vào nhóm bằng link.
 
 **Ứng dụng desktop**
 - **Cài đặt**: giao diện Sáng/Tối/Theo hệ thống (**chế độ tối**), thông báo, Enter hoặc Ctrl+Enter để gửi,
@@ -58,7 +65,8 @@ kho bảo mật của hệ điều hành; app không gửi dữ liệu đi đâu
 
 - **Lịch sử chat 1-1**: Zalo không còn API HTTP lấy lịch sử 1-1, nên Nhắn chỉ có các tin nhận/gửi **kể từ lần đăng
   nhập đầu tiên** (và một đoạn ngắn đồng bộ lúc mở app). Lịch sử nhóm tải thêm được từ máy chủ.
-- Chưa hỗ trợ gọi thoại/video, bình chọn, nhắc hẹn, album nhiều ảnh, chú thích ảnh.
+- Chưa hỗ trợ gọi thoại/video.
+- Tin nhắn thoại cần trình ghi âm của WebView2 tạo được M4A (AAC) — điện thoại Zalo không phát được WebM/Opus.
 - Bộ cài **chưa được ký số** (xem hướng dẫn cài đặt bên dưới). Bản macOS hiện chỉ cho **Apple Silicon (arm64)**.
 
 ## Cài đặt
@@ -186,9 +194,12 @@ Status: **beta, v0.1.0** — usable day to day, but expect rough edges.
 **Features:** QR login; session persisted encrypted with its key in the OS keyring; realtime 1-1 and group chat;
 reply/quote, reactions, recall, delete for me, forward, @mentions; pin/mute; typing and seen indicators; offline
 history with diacritic-insensitive full-text search; images/files (file picker, drag-and-drop — drop on the chat
-area to send immediately, drop on the composer to attach — and paste); stickers; image lightbox; contacts A–Z,
-friend requests, find by phone number; create/manage groups; in-chat search; settings with dark mode; desktop
-notifications; tray icon with unread count. **Known limitation:** Zalo no longer exposes 1-1 chat history over
+area to send immediately, drop on the composer to attach — and paste); albums with captions, video and voice
+messages; stickers; image lightbox and offline image cache; polls, contact cards, locations, reminders; rich text
+(bold/italic/colors/lists), important/urgent and self-destructing messages; archive, hidden chats (PIN),
+auto-delete, timed mute, mark unread, labels; quick messages and link previews; contacts A–Z, friend requests,
+find by phone number, profiles (alias, block); create/manage groups with owner/deputy roles, group board and pinned
+bar, invite links; in-chat search; settings with dark mode; desktop notifications; tray icon with unread count. **Known limitation:** Zalo no longer exposes 1-1 chat history over
 HTTP, so 1-1 history starts from your first login in Nhắn.
 
 **Install:** download from [Releases](../../releases/latest) and verify with `SHA256SUMS`. The installers are
