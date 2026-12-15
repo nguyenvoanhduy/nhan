@@ -10,8 +10,9 @@ watch_path = ["src", "assets"]
 
 [bundle]
 identifier = "io.github.nhan"
-publisher = "Nhắn contributors"
-short_description = "Client desktop mã nguồn mở cho Zalo, viết bằng Rust"
+# Chữ ASCII: bộ cài MSI (WiX) dùng bảng mã 1252, không chứa được tiếng Việt có dấu.
+publisher = "Nhan contributors"
+short_description = "Open-source desktop client for personal Zalo accounts, written in Rust"
 copyright = "MIT License"
 icon = [
   "../../assets/brand/png/icon-32.png",
