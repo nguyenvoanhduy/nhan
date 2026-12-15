@@ -448,3 +448,45 @@ fn cache_without_paths_is_db_only() {
     assert_eq!(core.cache_size().unwrap(), 0);
     assert_eq!(core.clear_cache().unwrap(), 0);
 }
+
+fn group(id: &str) -> Group {
+    Group {
+        id: id.into(),
+        name: format!("Nhóm {id}"),
+        avatar_url: None,
+        creator_id: None,
+        admin_ids: vec![],
+        member_ids: vec![ME.into()],
+        member_count: 1,
+        settings: None,
+    }
+}
+
+#[test]
+fn groups_missing_from_server_twice_in_a_row_are_pruned() {
+    let dir = tempfile::tempdir().unwrap();
+    let core = core_in(dir.path());
+    core.with_store(|s| s.upsert_groups(&[group("g1"), group("g2"), group("g3")]))
+        .unwrap();
+    let ids = |core: &Core| -> Vec<String> {
+        let mut v: Vec<String> = core.groups().unwrap().into_iter().map(|g| g.id).collect();
+        v.sort();
+        v
+    };
+
+    // Máy chủ trả danh sách rỗng (lỗi/thiếu) → không đụng gì.
+    core.prune_left_groups(&[]).unwrap();
+    assert_eq!(ids(&core), ["g1", "g2", "g3"]);
+
+    // Lần 1: g2, g3 vắng → chỉ ghi nhận, chưa xoá.
+    core.prune_left_groups(&["g1".into()]).unwrap();
+    assert_eq!(ids(&core), ["g1", "g2", "g3"]);
+
+    // Lần 2: g2 vẫn vắng → xoá; g3 quay lại → giữ và bỏ khỏi danh sách chờ.
+    core.prune_left_groups(&["g1".into(), "g3".into()]).unwrap();
+    assert_eq!(ids(&core), ["g1", "g3"]);
+
+    // g3 vắng lần đầu sau khi đã quay lại → chưa xoá.
+    core.prune_left_groups(&["g1".into()]).unwrap();
+    assert_eq!(ids(&core), ["g1", "g3"]);
+}

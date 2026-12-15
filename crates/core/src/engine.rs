@@ -46,6 +46,8 @@ pub const MAX_FORWARD_TARGETS: usize = 5;
 
 /// Số nhóm mỗi lần gọi `getGroupInfo`.
 const GROUP_INFO_CHUNK: usize = 50;
+/// kv: id các nhóm vắng khỏi `getAllGroups` ở lần đồng bộ trước (chờ xác nhận để xoá).
+const MISSING_GROUPS_KEY: &str = "groups_missing_since_last_sync";
 
 /// Số tệp tối đa mỗi lần gửi (thấp hơn `max_file` của Zalo nếu Zalo cho nhiều hơn).
 pub const MAX_FILES_PER_SEND: usize = 10;
@@ -378,6 +380,9 @@ impl Core {
         }
 
         let group_ids = zalo.get_all_groups().await?.group_ids();
+        if let Err(e) = self.prune_left_groups(&group_ids) {
+            tracing::warn!("không dọn được nhóm đã rời: {e}");
+        }
         for chunk in group_ids.chunks(GROUP_INFO_CHUNK) {
             let info = zalo.get_group_info(chunk).await?;
             let groups: Vec<Group> = info
@@ -631,6 +636,36 @@ impl Core {
         self.refresh_friends().await;
         self.emit(AppEvent::ContactsChanged);
         self.emit(AppEvent::ConversationsChanged);
+        Ok(())
+    }
+
+    /// Dọn nhóm đã rời / bị mời ra **lúc app tắt**: nhóm có trên máy nhưng không còn trong
+    /// `getAllGroups`. Để tránh xoá nhầm khi API trả thiếu, chỉ xoá khi danh sách máy chủ không rỗng
+    /// và nhóm vắng mặt ở **hai lần đồng bộ liên tiếp** (lần đầu chỉ ghi nhận vào kv).
+    pub fn prune_left_groups(&self, server_ids: &[String]) -> Result<()> {
+        if server_ids.is_empty() {
+            return Ok(());
+        }
+        let server: std::collections::HashSet<&str> =
+            server_ids.iter().map(String::as_str).collect();
+        let missing: Vec<String> = self
+            .with_store(|s| s.groups())?
+            .into_iter()
+            .map(|g| g.id)
+            .filter(|id| !server.contains(id.as_str()))
+            .collect();
+        let previous: Vec<String> = self
+            .with_store(|s| s.kv_get(MISSING_GROUPS_KEY))?
+            .and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_default();
+        let (confirmed, pending): (Vec<String>, Vec<String>) =
+            missing.into_iter().partition(|id| previous.contains(id));
+        for id in &confirmed {
+            tracing::info!("nhóm không còn trên máy chủ ở 2 lần đồng bộ → xoá khỏi máy");
+            self.forget_group(id)?;
+        }
+        let pending = serde_json::to_string(&pending).unwrap_or_else(|_| "[]".into());
+        self.with_store(|s| s.kv_set(MISSING_GROUPS_KEY, &pending))?;
         Ok(())
     }
 
