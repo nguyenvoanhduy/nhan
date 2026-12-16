@@ -11,7 +11,7 @@ homepage.workspace = true
 name = "nhan_core"
 
 [dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 directories = "6.0.0"
 hex = "0.4.3"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
