@@ -15,7 +15,7 @@ use aes_gcm::{
     aead::{Aead, Payload, consts::U16},
 };
 use base64::{Engine, engine::general_purpose::STANDARD as B64};
-use cbc::cipher::{BlockDecryptMut, BlockEncryptMut, KeyIvInit, block_padding::Pkcs7};
+use cbc::cipher::{BlockModeDecrypt, BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use md5::{Digest, Md5};
 use rand::Rng;
 use serde_json::{Map, Value};
@@ -38,13 +38,13 @@ pub fn aes_cbc_encrypt(key: &[u8], plaintext: &[u8]) -> Result<Vec<u8>> {
     Ok(match key.len() {
         16 => cbc::Encryptor::<Aes128>::new_from_slices(key, &ZERO_IV)
             .map_err(crypto_err)?
-            .encrypt_padded_vec_mut::<Pkcs7>(plaintext),
+            .encrypt_padded_vec::<Pkcs7>(plaintext),
         24 => cbc::Encryptor::<Aes192>::new_from_slices(key, &ZERO_IV)
             .map_err(crypto_err)?
-            .encrypt_padded_vec_mut::<Pkcs7>(plaintext),
+            .encrypt_padded_vec::<Pkcs7>(plaintext),
         32 => cbc::Encryptor::<Aes256>::new_from_slices(key, &ZERO_IV)
             .map_err(crypto_err)?
-            .encrypt_padded_vec_mut::<Pkcs7>(plaintext),
+            .encrypt_padded_vec::<Pkcs7>(plaintext),
         n => return Err(Error::Crypto(format!("khoá AES {n} byte không hợp lệ"))),
     })
 }
@@ -53,13 +53,13 @@ pub fn aes_cbc_decrypt(key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>> {
     match key.len() {
         16 => cbc::Decryptor::<Aes128>::new_from_slices(key, &ZERO_IV)
             .map_err(crypto_err)?
-            .decrypt_padded_vec_mut::<Pkcs7>(ciphertext),
+            .decrypt_padded_vec::<Pkcs7>(ciphertext),
         24 => cbc::Decryptor::<Aes192>::new_from_slices(key, &ZERO_IV)
             .map_err(crypto_err)?
-            .decrypt_padded_vec_mut::<Pkcs7>(ciphertext),
+            .decrypt_padded_vec::<Pkcs7>(ciphertext),
         32 => cbc::Decryptor::<Aes256>::new_from_slices(key, &ZERO_IV)
             .map_err(crypto_err)?
-            .decrypt_padded_vec_mut::<Pkcs7>(ciphertext),
+            .decrypt_padded_vec::<Pkcs7>(ciphertext),
         n => return Err(Error::Crypto(format!("khoá AES {n} byte không hợp lệ"))),
     }
     .map_err(|_| Error::Crypto("sai padding — khoá hoặc dữ liệu không đúng".into()))
