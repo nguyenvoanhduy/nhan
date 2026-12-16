@@ -14,7 +14,7 @@ thiserror.workspace = true
 aes = "0.8"
 cbc = { version = "0.1", features = ["alloc"] }
 aes-gcm = "0.10"
-md-5 = "0.10"
+md-5 = "0.11"
 base64 = "0.22"
 hex = "0.4"
 flate2 = "1"
