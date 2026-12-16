@@ -199,6 +199,7 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 ### Phase 7 — Đóng gói & phát hành
 - [ ] `dx bundle` Windows (NSIS/MSI) · macOS (DMG) · Linux (AppImage/deb) với icon Nhắn
   (cả 3 OS đã build qua `release.yml`; chờ người dùng cài thử bản Windows + xác nhận banner thông báo; DMG mới có aarch64)
+  (2026-12-16: repo công khai, phát hành v0.1.0; trang tải về https://nguyenvoanhduy.github.io/projects/download/ — repo `nguyenvoanhduy/projects`)
 - [x] GitHub Actions: CI 3 OS; release theo tag kèm `SHA256SUMS`
   (✅ 2026-12-15: CI xanh macOS/Ubuntu/Windows; tag `v0.1.0` → bản nháp release đủ NSIS, MSI, DMG (aarch64), AppImage, deb + `SHA256SUMS`)
 - [x] README đầy đủ (ảnh chụp, cài đặt, cảnh báo rủi ro, disclaimer), CONTRIBUTING, SECURITY, issue templates
