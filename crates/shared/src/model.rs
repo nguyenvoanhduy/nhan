@@ -245,6 +245,10 @@ pub struct Settings {
     pub sound: bool,
     /// Nhấn Enter để gửi (tắt = Ctrl+Enter để gửi, Enter xuống dòng).
     pub enter_to_send: bool,
+    /// Tự hỏi GitHub xem có bản Nhắn mới không (lúc mở app, rồi mỗi ngày một lần).
+    pub check_updates: bool,
+    /// Phiên bản người dùng đã bấm "Bỏ qua" (không nhắc lại bản này).
+    pub skipped_update: Option<String>,
 }
 
 impl Default for Settings {
@@ -255,8 +259,21 @@ impl Default for Settings {
             notification_preview: true,
             sound: false,
             enter_to_send: true,
+            check_updates: true,
+            skipped_update: None,
         }
     }
+}
+
+/// Bản phát hành mới hơn bản đang chạy (từ GitHub Releases).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    /// Phiên bản, không có tiền tố "v" (vd "0.2.0").
+    pub version: String,
+    /// Trang phát hành trên GitHub.
+    pub url: String,
+    /// Thời điểm phát hành (ISO 8601) nếu có.
+    pub published_at: Option<String>,
 }
 
 /// Sticker để chọn / gửi (`getStickersDetail` của Zalo).

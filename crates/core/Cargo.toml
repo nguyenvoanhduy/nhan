@@ -16,6 +16,8 @@ directories = "6.0.0"
 hex = "0.4.3"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
 rand = "0.9"
+# Kiểm tra bản mới (GitHub Releases). Cùng phiên bản + TLS mặc định (rustls) như zproto.
+reqwest = "0.13.5"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

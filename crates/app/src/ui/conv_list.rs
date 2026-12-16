@@ -11,6 +11,7 @@ use super::format::{conversation_preview, is_muted, list_time, mute_label, previ
 use super::hidden::{PinDialog, PinMode, hide_now, valid_pin};
 use super::people::ConfirmDialog;
 use super::state::{Dialog, OpenThread, use_backend, use_convs, use_ui};
+use super::update::UpdateNotice;
 use crate::backend::{BoxFut, SharedBackend};
 use crate::icons::{I, Icon};
 use crate::util::fold;
@@ -305,6 +306,7 @@ pub fn ConversationList() -> Element {
                     }
                 }
             }
+            UpdateNotice {}
         }
         if let Some((c, at)) = menu_conv {
             ConvMenu {

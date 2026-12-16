@@ -8,7 +8,7 @@ use dioxus::core::{Runtime, current_scope_id};
 use dioxus::prelude::*;
 use futures_util::StreamExt;
 use shared::event::{AppEvent, ConnectionState};
-use shared::model::{Conversation, Message, Settings, ThreadKind, User};
+use shared::model::{Conversation, Message, Settings, ThreadKind, UpdateInfo, User};
 
 use super::lightbox::Gallery;
 use crate::backend::SharedBackend;
@@ -94,6 +94,10 @@ pub struct Ui {
     pub poll_rev: Signal<HashMap<u64, u64>>,
     /// Yêu cầu khung chat nhảy tới tin này (từ bảng tin nhóm).
     pub jump: Signal<Option<String>>,
+    /// Bản Nhắn mới nhất tìm thấy (tự kiểm tra hoặc "Kiểm tra ngay"); `None` = chưa có / đã mới nhất.
+    pub update: Signal<Option<UpdateInfo>>,
+    /// Đã đóng thông báo bản mới trong phiên này.
+    pub update_closed: Signal<bool>,
     seq: Signal<u64>,
     /// Scope của `App` (chủ các signal trên) — hẹn giờ chạy trong scope này.
     scope: ScopeId,
@@ -143,6 +147,8 @@ impl Default for Ui {
             group_rev: Signal::new(0),
             poll_rev: Signal::new(HashMap::new()),
             jump: Signal::new(None),
+            update: Signal::new(None),
+            update_closed: Signal::new(false),
             seq: Signal::new(0),
             scope: current_scope_id(),
         }

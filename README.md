@@ -28,7 +28,8 @@ Nhắn là ứng dụng desktop để dùng **tài khoản Zalo cá nhân của 
 viết bằng Rust + [Dioxus](https://dioxuslabs.com). Đây là một **ứng dụng Zalo cho máy tính không chính thức**,
 miễn phí, mã nguồn mở, chạy trên **Windows, macOS và cả Linux** (Ubuntu, Debian, Fedora, Arch… qua AppImage) —
 một lựa chọn thay thế Zalo PC nhẹ hơn. Dữ liệu được lưu cục bộ trên máy, phiên đăng nhập nằm trong
-kho bảo mật của hệ điều hành; app không gửi dữ liệu đi đâu ngoài máy chủ Zalo.
+kho bảo mật của hệ điều hành; app không gửi dữ liệu đi đâu ngoài máy chủ Zalo — trừ yêu cầu kiểm tra bản mới
+(tuỳ chọn, mỗi ngày một lần) tới `api.github.com`, không kèm dữ liệu của bạn và tắt được trong Cài đặt.
 
 <p align="center">
   <img src="docs/images/chat-light.png" alt="Khung chat nhóm, giao diện sáng" width="49%">
@@ -122,7 +123,7 @@ Get-FileHash -Algorithm SHA256 .\<tên-bộ-cài>.exe
 
 **Ứng dụng desktop**
 - **Cài đặt**: giao diện Sáng/Tối/Theo hệ thống (**chế độ tối**), thông báo, Enter hoặc Ctrl+Enter để gửi,
-  dung lượng/xoá bộ nhớ đệm, đăng xuất.
+  dung lượng/xoá bộ nhớ đệm, đăng xuất, **tự kiểm tra bản mới** (tắt được).
 - **Thông báo hệ thống** khi có tin mới (tuỳ chọn ẩn nội dung).
 - **Khay hệ thống** (đóng cửa sổ = ẩn xuống khay) + **số tin chưa đọc** trên tiêu đề cửa sổ.
 
@@ -220,7 +221,9 @@ messages; stickers; image lightbox and offline image cache; polls, contact cards
 (bold/italic/colors/lists), important/urgent and self-destructing messages; archive, hidden chats (PIN),
 auto-delete, timed mute, mark unread, labels; quick messages and link previews; contacts A–Z, friend requests,
 find by phone number, profiles (alias, block); create/manage groups with owner/deputy roles, group board and pinned
-bar, invite links; in-chat search; settings with dark mode; desktop notifications; tray icon with unread count. **Known limitation:** Zalo no longer exposes 1-1 chat history over
+bar, invite links; in-chat search; settings with dark mode; desktop notifications; tray icon with unread count.
+**Privacy:** Nhắn talks only to Zalo's servers, plus an optional once-a-day update check against `api.github.com`
+(no personal data sent; can be turned off in Settings). **Known limitation:** Zalo no longer exposes 1-1 chat history over
 HTTP, so 1-1 history starts from your first login in Nhắn.
 
 **Download:** get the latest build from the [download page](https://nguyenvoanhduy.github.io/projects/download/) or

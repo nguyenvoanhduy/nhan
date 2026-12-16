@@ -5,6 +5,11 @@ dự án dùng [Semantic Versioning](https://semver.org/lang/vi/).
 
 ## [Unreleased]
 
+### Thêm / Added
+- Thêm: tự kiểm tra bản cập nhật (có thể tắt trong Cài đặt) — hỏi GitHub lúc mở app rồi mỗi ngày một lần, báo
+  "Đã có Nhắn vX" kèm nút Tải về / Bỏ qua; nút "Kiểm tra ngay" trong Cài đặt → Giới thiệu
+  (*optional daily update check against GitHub Releases, can be turned off in Settings*).
+
 ### Sửa lỗi / Fixed
 - Nhóm đã rời (hoặc bị xoá khỏi) lúc app tắt được tự dọn khỏi danh sách khi vắng ở 2 lần đồng bộ liên tiếp
   (*groups left while the app was closed are removed after being absent from two consecutive syncs*).

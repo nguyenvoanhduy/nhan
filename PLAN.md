@@ -204,6 +204,7 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
   (✅ 2026-12-15: CI xanh macOS/Ubuntu/Windows; tag `v0.1.0` → bản nháp release đủ NSIS, MSI, DMG (aarch64), AppImage, deb + `SHA256SUMS`)
 - [x] README đầy đủ (ảnh chụp, cài đặt, cảnh báo rủi ro, disclaimer), CONTRIBUTING, SECURITY, issue templates
 - [ ] (Tuỳ chọn) tự cập nhật có kiểm tra SHA-256 + chữ ký Ed25519
+  (kiểm tra bản mới + nút tải về đã có; tự tải & cài (SHA-256 + Ed25519) chưa làm — cần khoá ký)
 
 ### Phase 8 — Nghiên cứu (tuỳ chọn)
 - [ ] Gọi thoại/video — cần tự nghiên cứu giao thức (không có trong zca-js; KHÔNG tham khảo zalux-r)

@@ -59,8 +59,8 @@ use shared::model::{
     BoardItem, Content, Conversation, FoundUser, FriendRequest, Gender, Group, GroupInvite,
     GroupLinkInfo, GroupRole, GroupSettings, Label, LinkPreview, Mention, Message, MuteFor,
     NewPoll, NewReminder, OutgoingFile, PollDetail, QuickMessage, QuotePreview, Reaction,
-    ReminderItem, SendOptions, SendStatus, Settings, StickerInfo, Theme, ThreadKind, User,
-    UserProfile,
+    ReminderItem, SendOptions, SendStatus, Settings, StickerInfo, Theme, ThreadKind, UpdateInfo,
+    User, UserProfile,
 };
 
 use self::data::{ME, ME_NAME, ProfileExtra, Thread};
@@ -314,11 +314,13 @@ impl Inner {
         };
         let b = |v: bool| if v { '1' } else { '0' };
         let raw = format!(
-            "{theme};{}{}{}{}",
+            "{theme};{}{}{}{}{};{}",
             b(s.notifications),
             b(s.notification_preview),
             b(s.sound),
-            b(s.enter_to_send)
+            b(s.enter_to_send),
+            b(s.check_updates),
+            s.skipped_update.as_deref().unwrap_or("")
         );
         let _ = document::eval(&format!(
             "localStorage.setItem('{SETTINGS_KEY}', {});",
@@ -1333,6 +1335,18 @@ impl Backend for MockBackend {
         })
     }
 
+    fn check_update(&self) -> BoxFut<'_, BResult<Option<UpdateInfo>>> {
+        // Giả lập: luôn có bản 0.2.0 để xem được giao diện báo bản mới.
+        Box::pin(async move {
+            sleep(600).await;
+            Ok(Some(UpdateInfo {
+                version: "0.2.0".into(),
+                url: "https://github.com/nguyenvoanhduy/nhan/releases/latest".into(),
+                published_at: None,
+            }))
+        })
+    }
+
     fn forward_text(
         &self,
         msg: Message,
@@ -1855,24 +1869,28 @@ fn haystack(m: &Message) -> &str {
     }
 }
 
-/// Đọc cài đặt đã lưu: `"<theme>;<4 cờ 0/1>"` (xem `persist_settings`).
+/// Đọc cài đặt đã lưu: `"<theme>;<5 cờ 0/1>;<bản đã bỏ qua>"` (xem `persist_settings`). Dạng
+/// cũ `"<theme>;<4 cờ>"` vẫn đọc được (tự kiểm tra bản mới = bật).
 fn parse_settings(raw: &str) -> Option<Settings> {
-    let (theme, flags) = raw.split_once(';')?;
-    let theme = match theme {
+    let mut parts = raw.splitn(3, ';');
+    let theme = match parts.next()? {
         "light" => Theme::Light,
         "dark" => Theme::Dark,
         _ => Theme::System,
     };
-    let f: Vec<bool> = flags.chars().map(|c| c == '1').collect();
-    if f.len() != 4 {
+    let f: Vec<bool> = parts.next()?.chars().map(|c| c == '1').collect();
+    if f.len() != 4 && f.len() != 5 {
         return None;
     }
+    let skipped = parts.next().filter(|v| !v.is_empty()).map(str::to_owned);
     Some(Settings {
         theme,
         notifications: f[0],
         notification_preview: f[1],
         sound: f[2],
         enter_to_send: f[3],
+        check_updates: f.get(4).copied().unwrap_or(true),
+        skipped_update: skipped,
     })
 }
 
@@ -1910,5 +1928,31 @@ fn file_content(f: &OutgoingFile, uploaded: bool) -> Content {
             name: f.name.clone(),
             size: f.bytes.len() as u64,
         }
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn parse_saved_settings() {
+        // Dạng cũ (4 cờ): tự kiểm tra bản mới mặc định bật.
+        let old = parse_settings("dark;1010").unwrap();
+        assert_eq!(old.theme, Theme::Dark);
+        assert!(old.notifications && !old.notification_preview && old.sound);
+        assert!(!old.enter_to_send);
+        assert!(old.check_updates);
+        assert_eq!(old.skipped_update, None);
+        // Dạng mới: 5 cờ + bản đã bỏ qua.
+        let new = parse_settings("light;11110;0.2.0").unwrap();
+        assert_eq!(new.theme, Theme::Light);
+        assert!(!new.check_updates);
+        assert_eq!(new.skipped_update.as_deref(), Some("0.2.0"));
+        assert_eq!(
+            parse_settings("system;11111;").unwrap().skipped_update,
+            None
+        );
+        assert!(parse_settings("system;111").is_none());
     }
 }

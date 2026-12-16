@@ -29,7 +29,7 @@ use shared::model::{
     BoardItem, Conversation, FoundUser, FriendRequest, Gender, Group, GroupInvite, GroupLinkInfo,
     GroupSettings, Label, LinkPreview, Mention, Message, MuteFor, NewPoll, NewReminder,
     OutgoingFile, PollDetail, QuickMessage, ReminderItem, SendOptions, Settings, StickerInfo,
-    ThreadKind, User, UserProfile,
+    ThreadKind, UpdateInfo, User, UserProfile,
 };
 use tokio::runtime::{Handle, Runtime};
 use tokio::sync::broadcast::error::RecvError;
@@ -650,6 +650,15 @@ impl Backend for RealBackend {
         self.run(
             move |core| async move { core.clear_cache().map(|_| ()).map_err(|e| friendly(&e)) },
         )
+    }
+
+    fn check_update(&self) -> BoxFut<'_, BResult<Option<UpdateInfo>>> {
+        // Không cần đăng nhập: chỉ mượn runtime nền (reqwest cần tokio).
+        self.run(|_core| async move {
+            nhan_core::update::check_latest(env!("CARGO_PKG_VERSION"))
+                .await
+                .map_err(|e| capitalize(&e.to_string()))
+        })
     }
 
     // ---------------------------------------------------------------- Phase 6.5

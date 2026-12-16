@@ -1,9 +1,10 @@
 //! Trang Cài đặt (bánh răng ở nav rail): giao diện sáng/tối, thông báo, phím gửi tin, tin nhắn
-//! nhanh, trò chuyện ẩn (mã PIN), dữ liệu trên máy, tài khoản, giới thiệu. Mọi thay đổi lưu ngay
+//! nhanh, trò chuyện ẩn (mã PIN), dữ liệu trên máy, tài khoản, giới thiệu (kèm kiểm tra bản mới).
+//! Mọi thay đổi lưu ngay
 //! qua `Backend::save_settings`.
 
 use dioxus::prelude::*;
-use shared::model::{QuickMessage, Settings, Theme};
+use shared::model::{QuickMessage, Settings, Theme, UpdateInfo};
 
 use super::avatar::{Avatar, Logo};
 use super::chat::ExtLink;
@@ -12,9 +13,9 @@ use super::hidden::{PinDialog, PinMode};
 use super::nav::LogoutDialog;
 use super::people::{BTN_DANGER, BTN_PRIMARY, BTN_SECONDARY, ConfirmDialog};
 use super::state::{use_backend, use_convs, use_ui};
+use super::update::{DOWNLOAD_URL, VERSION};
 use crate::icons::{I, Icon};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
 const NOTICE: &str = include_str!("../../../../NOTICE");
 const ZCA_JS: &str = "https://github.com/RFS-ADRENO/zca-js";
 
@@ -435,6 +436,7 @@ fn AboutSection() -> Element {
                     div { class: "mt-0.5 text-[13px] text-gray-600", "Client desktop mã nguồn mở cho tài khoản Zalo cá nhân, viết bằng Rust." }
                 }
             }
+            UpdateCheck {}
             div { class: "flex flex-col gap-2 border-t border-line py-3 text-[13px] leading-relaxed text-gray-600",
                 div { class: "flex items-start gap-2",
                     Icon { name: I::Shield, size: 15, class: "mt-0.5 text-gray-400" }
@@ -458,6 +460,108 @@ fn AboutSection() -> Element {
             if notice() {
                 pre { class: "scroll-thin mb-3 max-h-64 overflow-auto rounded-md bg-gray-50 p-3 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-gray-700",
                     "{NOTICE}"
+                }
+            }
+        }
+    }
+}
+
+/// Kết quả "Kiểm tra ngay".
+#[derive(Clone, PartialEq, Debug)]
+enum CheckState {
+    Idle,
+    Checking,
+    Latest,
+    Found(UpdateInfo),
+    Failed(String),
+}
+
+/// Bật/tắt tự kiểm tra bản mới + nút "Kiểm tra ngay" (kết quả hiện ngay bên dưới).
+#[component]
+fn UpdateCheck() -> Element {
+    let backend = use_backend();
+    let ui = use_ui();
+    let on = (ui.settings)().check_updates;
+    let mut update = use_update();
+    let mut state = use_signal(|| CheckState::Idle);
+    let check_now = {
+        let backend = backend.clone();
+        move |_| {
+            if *state.peek() == CheckState::Checking {
+                return;
+            }
+            state.set(CheckState::Checking);
+            let backend = backend.clone();
+            spawn(async move {
+                state.set(match super::update::check(&backend, ui).await {
+                    Ok(Some(info)) => CheckState::Found(info),
+                    Ok(None) => CheckState::Latest,
+                    Err(e) => CheckState::Failed(e),
+                });
+            });
+        }
+    };
+    let toggle = move |v: bool| {
+        update(Box::new(move |s: &mut Settings| s.check_updates = v));
+        if v {
+            // Vừa bật → hỏi luôn, không đợi tới lượt kiểm tra hằng ngày.
+            let backend = backend.clone();
+            ui.spawn_app(async move {
+                let _ = super::update::check(&backend, ui).await;
+            });
+        }
+    };
+    let link = "font-semibold text-primary hover:underline";
+    rsx! {
+        div { class: "border-t border-line", "data-testid": "update-settings",
+            ToggleRow {
+                title: "Tự kiểm tra bản cập nhật",
+                desc: "Mỗi ngày hỏi GitHub một lần xem có bản mới không. Chỉ gửi yêu cầu tới api.github.com, không kèm dữ liệu của bạn.",
+                on,
+                onchange: toggle,
+            }
+            div { class: "flex min-h-[52px] items-center gap-3 py-3",
+                div { class: "min-w-0 flex-1 text-[13px]", role: "status",
+                    match state() {
+                        CheckState::Idle => rsx! {
+                            span { class: "text-gray-500", "Bạn đang dùng phiên bản {VERSION}." }
+                        },
+                        CheckState::Checking => rsx! {
+                            span { class: "flex items-center gap-1.5 text-gray-500",
+                                Icon { name: I::Spinner, size: 14 }
+                                "Đang kiểm tra…"
+                            }
+                        },
+                        CheckState::Latest => rsx! {
+                            span { class: "flex items-center gap-1.5 text-green-700 dark:text-green-400",
+                                Icon { name: I::Check, size: 15, stroke: 2.5 }
+                                "Bạn đang dùng bản mới nhất"
+                            }
+                        },
+                        CheckState::Found(info) => rsx! {
+                            span { class: "flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-gray-800",
+                                Icon { name: I::Download, size: 15, class: "text-primary" }
+                                span { class: "font-semibold", "Có bản mới v{info.version}" }
+                                "·"
+                                ExtLink { href: DOWNLOAD_URL.to_string(), class: link.to_string(), "Tải về" }
+                                "·"
+                                ExtLink { href: info.url.clone(), class: link.to_string(), "Ghi chú phát hành" }
+                            }
+                        },
+                        CheckState::Failed(e) => rsx! {
+                            span { class: "flex items-center gap-1.5 text-red-600 dark:text-red-400",
+                                Icon { name: I::Alert, size: 15 }
+                                "{e}"
+                            }
+                        },
+                    }
+                }
+                button {
+                    class: BTN_SECONDARY,
+                    disabled: state() == CheckState::Checking,
+                    onclick: check_now,
+                    Icon { name: I::Refresh, size: 16 }
+                    "Kiểm tra ngay"
                 }
             }
         }

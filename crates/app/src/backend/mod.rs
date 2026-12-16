@@ -18,7 +18,7 @@ use shared::model::{
     BoardItem, Conversation, FoundUser, FriendRequest, Gender, Group, GroupInvite, GroupLinkInfo,
     GroupSettings, Label, LinkPreview, Mention, Message, MessageId, MuteFor, NewPoll, NewReminder,
     OutgoingFile, PollDetail, QuickMessage, ReminderItem, SendOptions, Settings, StickerInfo,
-    ThreadKind, User, UserProfile,
+    ThreadKind, UpdateInfo, User, UserProfile,
 };
 
 #[cfg(feature = "desktop")]
@@ -234,6 +234,10 @@ pub trait Backend {
     /// Xoá cache media (không xoá tin nhắn).
     fn clear_cache(&self) -> BoxFut<'_, BResult<()>> {
         Box::pin(async { Ok(()) })
+    }
+    /// Hỏi GitHub bản Nhắn mới nhất (không cần đăng nhập). `Ok(None)` = đang dùng bản mới nhất.
+    fn check_update(&self) -> BoxFut<'_, BResult<Option<UpdateInfo>>> {
+        Box::pin(async { Ok(None) })
     }
 
     // ---------------------------------------------------------------- media (Phase 5)

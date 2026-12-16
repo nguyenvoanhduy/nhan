@@ -59,6 +59,12 @@ fn App() -> Element {
         move || ui::run_event_loop(backend.clone(), ui)
     });
 
+    // Tự kiểm tra bản mới (~5 giây sau khi mở, rồi mỗi ngày; tắt được trong Cài đặt).
+    use_future({
+        let backend = backend.clone();
+        move || ui::run_update_loop(backend.clone(), ui)
+    });
+
     // Khởi động: đọc môi trường (múi giờ, bề rộng) → khôi phục phiên.
     use_future({
         let backend = backend.clone();

@@ -333,6 +333,8 @@ fn settings_roundtrip_survives_wipe_and_reopen() {
             notification_preview: false,
             sound: true,
             enter_to_send: false,
+            check_updates: false,
+            skipped_update: Some("0.2.0".into()),
         };
         core.save_settings(&s).unwrap();
         assert_eq!(core.settings().unwrap(), s);

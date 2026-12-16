@@ -18,6 +18,7 @@
 //! - `hidden`: mã PIN cho trò chuyện ẩn (đặt / đổi / mở khoá).
 //! - `invites`: lời mời vào nhóm, "Vào nhóm bằng link".
 //! - `reminders`: mục "Nhắc hẹn" trong panel thông tin.
+//! - `update`: kiểm tra bản Nhắn mới (tự động mỗi ngày + thông báo ở cột danh sách hội thoại).
 
 mod avatar;
 mod chat;
@@ -39,6 +40,7 @@ mod profile;
 mod reminders;
 mod settings;
 mod state;
+mod update;
 
 use dioxus::prelude::*;
 use shared::event::ConnectionState;
@@ -46,6 +48,7 @@ use shared::model::Theme;
 
 pub use self::login::{LoginScreen, Splash};
 pub use self::state::{Phase, Ui, run_event_loop};
+pub use self::update::run_update_loop;
 
 use self::avatar::Logo;
 use self::chat::ChatView;
