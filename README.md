@@ -25,7 +25,9 @@ Nhẹ · Nhanh · Windows · macOS · Linux · Giấy phép MIT</p>
 ## Nhắn là gì?
 
 Nhắn là ứng dụng desktop để dùng **tài khoản Zalo cá nhân của bạn** với giao diện quen thuộc,
-viết bằng Rust + [Dioxus](https://dioxuslabs.com). Dữ liệu được lưu cục bộ trên máy, phiên đăng nhập nằm trong
+viết bằng Rust + [Dioxus](https://dioxuslabs.com). Đây là một **ứng dụng Zalo cho máy tính không chính thức**,
+miễn phí, mã nguồn mở, chạy trên **Windows, macOS và cả Linux** (Ubuntu, Debian, Fedora, Arch… qua AppImage) —
+một lựa chọn thay thế Zalo PC nhẹ hơn. Dữ liệu được lưu cục bộ trên máy, phiên đăng nhập nằm trong
 kho bảo mật của hệ điều hành; app không gửi dữ liệu đi đâu ngoài máy chủ Zalo.
 
 <p align="center">
@@ -205,6 +207,9 @@ Phát hiện lỗ hổng? **Đừng mở issue công khai** — xem [SECURITY.md
 
 **Nhắn** ("text me" in Vietnamese) is an open-source (MIT) desktop client for **personal Zalo accounts**, written
 100% in Rust with [Dioxus](https://dioxuslabs.com). It runs on Windows, macOS (Apple Silicon) and Linux.
+If you were looking for an **unofficial Zalo desktop app**, a **Zalo client for Linux**, or a lightweight
+**Zalo PC alternative**, this is it. The protocol layer is a Rust port of the MIT-licensed
+[zca-js](https://github.com/RFS-ADRENO/zca-js) library.
 Status: **beta, v0.1.0** — usable day to day, but expect rough edges.
 
 **Features:** QR login; session persisted encrypted with its key in the OS keyring; realtime 1-1 and group chat;

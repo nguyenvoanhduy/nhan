@@ -5,6 +5,9 @@ version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
+description = "Unofficial open-source Zalo desktop client for Windows, macOS and Linux"
+keywords = ["zalo", "chat", "messenger", "desktop", "dioxus"]
+categories = ["gui", "network-programming"]
 
 # Tên file chạy / tên sản phẩm trong bộ cài (dx lấy theo tên binary): "nhan" → "Nhan".
 [[bin]]
