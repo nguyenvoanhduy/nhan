@@ -1,9 +1,11 @@
 name: Release
 
 # Đẩy tag dạng v0.1.0 → build bộ cài 3 hệ điều hành → tạo GitHub Release (bản nháp) kèm SHA256SUMS.
+# Chạy tay (workflow_dispatch) = chỉ build thử, lấy bộ cài ở mục Artifacts, không tạo release.
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -16,6 +18,7 @@ env:
 jobs:
   version:
     name: Check tag matches Cargo version
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -33,6 +36,8 @@ jobs:
   bundle:
     name: Bundle (${{ matrix.name }})
     needs: version
+    # Chạy tay thì bước kiểm tag bị bỏ qua (skipped) — vẫn build.
+    if: ${{ !cancelled() && (needs.version.result == 'success' || needs.version.result == 'skipped') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -44,10 +49,15 @@ jobs:
             patterns: |
               dist/*.exe
               dist/*.msi
-          # macos-latest là Apple Silicon (arm64): DMG chỉ chạy trên Mac M-series.
-          # Bản Intel/universal chưa làm (cần thêm runner x86_64 hoặc lipo).
+          # macos-latest là Apple Silicon (arm64) → Nhan_<ver>_aarch64.dmg cho Mac M-series.
           - name: macos
             os: macos-latest
+            package_types: --package-types dmg
+            patterns: |
+              dist/*.dmg
+          # Runner Intel (x86_64) → Nhan_<ver>_x64.dmg cho Mac chip Intel.
+          - name: macos-intel
+            os: macos-15-intel
             package_types: --package-types dmg
             patterns: |
               dist/*.dmg
@@ -108,6 +118,7 @@ jobs:
   release:
     name: Create draft GitHub Release
     needs: bundle
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     permissions:
       contents: write
