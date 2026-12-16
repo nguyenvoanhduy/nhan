@@ -26,7 +26,7 @@ notify-rust = { version = "4.11", optional = true }
 [target.'cfg(windows)'.dependencies]
 # Đăng ký AUMID cho thông báo Windows (chỉ dùng khi bật feature `desktop`; đã có sẵn trong cây phụ thuộc).
 windows-registry = { version = "0.101", optional = true }
-windows-sys = { version = "0.61", features = ["Win32_UI_Shell"], optional = true }
+windows-sys = { version = "0.101", features = ["Win32_UI_Shell"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # OffsetDateTime::now_utc trên trình duyệt
