@@ -4,6 +4,8 @@ description = "Mô hình dữ liệu dùng chung giữa nhan-core và app"
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [dependencies]
 serde.workspace = true

@@ -50,7 +50,7 @@ giao diện quen thuộc, nhẹ, mã nguồn mở **MIT**. Không phải sản p
 
 ```
 ZaloClone/ (repo "nhan")
-├─ Cargo.toml  PLAN.md  CLAUDE.md  README.MD  LICENSE (MIT)  NOTICE
+├─ Cargo.toml  PLAN.md  CLAUDE.md  README.md  LICENSE (MIT)  NOTICE
 ├─ assets/brand/          # logo.svg, logo-wordmark.svg, icon PNG các cỡ, preview.html
 ├─ docs/protocol-notes.md # tài liệu giao thức (tóm tắt từ zca-js)
 ├─ tools/vectors/         # script Node sinh test vector từ zca-js

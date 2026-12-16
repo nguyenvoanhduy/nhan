@@ -5,6 +5,19 @@
 <p align="center"><b>Client desktop mã nguồn mở cho Zalo, viết 100% bằng Rust.</b><br>
 Nhẹ · Nhanh · Windows · macOS · Linux · Giấy phép MIT</p>
 
+<p align="center">
+  <a href="https://github.com/nguyenvoanhduy/nhan/actions/workflows/ci.yml"><img src="https://github.com/nguyenvoanhduy/nhan/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/nguyenvoanhduy/nhan/releases/latest"><img src="https://img.shields.io/github/v/release/nguyenvoanhduy/nhan?include_prereleases" alt="Phiên bản mới nhất"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="Giấy phép MIT"></a>
+  <img src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg" alt="Windows | macOS | Linux">
+  <img src="https://img.shields.io/badge/Rust-2024-orange.svg?logo=rust" alt="Rust 2024">
+</p>
+
+<p align="center">
+  <a href="https://nguyenvoanhduy.github.io/projects/download/"><b>Tải về / Download</b></a>
+  · <a href="https://github.com/nguyenvoanhduy/nhan/releases/latest">Releases</a>
+</p>
+
 > **Trạng thái:** bản **beta v0.1.0** — đã dùng được hằng ngày (đăng nhập, nhắn tin 1-1 và nhóm, ảnh/tệp/sticker,
 > danh bạ, nhóm, cài đặt). Vẫn có thể còn lỗi; hãy đọc kỹ phần [Cảnh báo](#cảnh-báo--miễn-trừ-trách-nhiệm) trước khi dùng.
 > Lộ trình: [PLAN.md](PLAN.md). *English summary: [In English](#in-english).*
@@ -24,6 +37,56 @@ kho bảo mật của hệ điều hành; app không gửi dữ liệu đi đâu
   <img src="docs/images/settings-dark.png" alt="Cài đặt, chế độ tối" width="49%">
 </p>
 <p align="center"><sub>Ảnh chụp bản web dùng dữ liệu giả (MockBackend) — mọi tên và tin nhắn đều là giả.</sub></p>
+
+## Tải về & cài đặt
+
+**[Trang tải về](https://nguyenvoanhduy.github.io/projects/download/)** · hoặc lấy trực tiếp từ
+[**GitHub Releases (bản mới nhất)**](https://github.com/nguyenvoanhduy/nhan/releases/latest).
+
+| Hệ điều hành | Tệp | Ghi chú |
+|---|---|---|
+| Windows 10/11 | `Nhan_<ver>_x64-setup.exe` (**khuyên dùng**) hoặc `.msi` | Cần WebView2 (có sẵn trên Windows 11; bộ cài tự tải nếu thiếu) |
+| macOS | `Nhan_<ver>_aarch64.dmg` | Hiện **chỉ cho Apple Silicon** (M1 trở lên). Kéo Nhan vào thư mục Applications |
+| Linux | `.AppImage` hoặc `.deb` | Cần WebKitGTK 4.1 và một dịch vụ Secret Service (GNOME Keyring, KWallet...) |
+
+Các bộ cài **chưa được ký số (code-signed)**, nên hệ điều hành sẽ cảnh báo lần đầu mở:
+
+**Windows — cảnh báo SmartScreen.** Windows có thể hiện "Windows protected your PC".
+Bấm **More info → Run anyway** (*Thông tin thêm → Vẫn chạy*).
+
+**macOS — "không thể mở vì không xác định được nhà phát triển".** Ứng dụng chưa được ký/notarize. Mở bằng cách
+**chuột phải (Control-click) vào Nhan → Open → Open**, hoặc chạy trong Terminal:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/Nhan.app
+```
+
+**Linux**
+
+```bash
+# AppImage
+chmod +x ./<tên-tệp>.AppImage
+./<tên-tệp>.AppImage
+
+# Debian/Ubuntu
+sudo apt install ./<tên-tệp>.deb
+```
+
+### Kiểm tra tính toàn vẹn (SHA256SUMS)
+
+Mỗi bản phát hành kèm tệp `SHA256SUMS`. Tải nó về cùng thư mục với bộ cài rồi kiểm tra:
+
+```bash
+# Linux
+sha256sum -c SHA256SUMS --ignore-missing
+# macOS (hoặc kiểm từng tệp: shasum -a 256 <tệp>)
+shasum -a 256 -c SHA256SUMS --ignore-missing
+```
+
+```powershell
+# Windows (PowerShell): so giá trị in ra với dòng tương ứng trong SHA256SUMS
+Get-FileHash -Algorithm SHA256 .\<tên-bộ-cài>.exe
+```
 
 ## Tính năng
 
@@ -67,54 +130,7 @@ kho bảo mật của hệ điều hành; app không gửi dữ liệu đi đâu
   nhập đầu tiên** (và một đoạn ngắn đồng bộ lúc mở app). Lịch sử nhóm tải thêm được từ máy chủ.
 - Chưa hỗ trợ gọi thoại/video.
 - Tin nhắn thoại cần trình ghi âm của WebView2 tạo được M4A (AAC) — điện thoại Zalo không phát được WebM/Opus.
-- Bộ cài **chưa được ký số** (xem hướng dẫn cài đặt bên dưới). Bản macOS hiện chỉ cho **Apple Silicon (arm64)**.
-
-## Cài đặt
-
-Tải bộ cài từ trang [**Releases**](../../releases/latest) của repo:
-
-| Hệ điều hành | Tệp | Ghi chú |
-|---|---|---|
-| Windows 10/11 | `.exe` (bộ cài NSIS) hoặc `.msi` | Cần WebView2 (có sẵn trên Windows 11) |
-| macOS (Apple Silicon) | `.dmg` | Kéo Nhắn vào thư mục Applications |
-| Linux | `.AppImage` hoặc `.deb` | Cần WebKitGTK 4.1 và một dịch vụ Secret Service (GNOME Keyring, KWallet...) |
-
-**Windows — cảnh báo SmartScreen.** Bộ cài chưa ký số nên Windows có thể hiện "Windows protected your PC".
-Bấm **More info → Run anyway** (*Thông tin thêm → Vẫn chạy*).
-
-**macOS — "không thể mở vì không xác định được nhà phát triển".** Ứng dụng chưa được ký/notarize. Mở bằng cách
-**chuột phải (Control-click) vào Nhắn → Open → Open**, hoặc chạy trong Terminal:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/Nhắn.app
-```
-
-**Linux**
-
-```bash
-# AppImage
-chmod +x ./<tên-tệp>.AppImage
-./<tên-tệp>.AppImage
-
-# Debian/Ubuntu
-sudo apt install ./<tên-tệp>.deb
-```
-
-### Kiểm tra tính toàn vẹn (SHA256SUMS)
-
-Mỗi bản phát hành kèm tệp `SHA256SUMS`. Tải nó về cùng thư mục với bộ cài rồi kiểm tra:
-
-```bash
-# Linux
-sha256sum -c SHA256SUMS --ignore-missing
-# macOS
-shasum -a 256 -c SHA256SUMS --ignore-missing
-```
-
-```powershell
-# Windows (PowerShell): so giá trị in ra với dòng tương ứng trong SHA256SUMS
-Get-FileHash .\<tên-bộ-cài>.exe -Algorithm SHA256
-```
+- Bộ cài **chưa được ký số** (xem [Tải về & cài đặt](#tải-về--cài-đặt)). Bản macOS hiện chỉ cho **Apple Silicon (arm64)**.
 
 ## Dữ liệu được lưu ở đâu?
 
@@ -202,10 +218,13 @@ find by phone number, profiles (alias, block); create/manage groups with owner/d
 bar, invite links; in-chat search; settings with dark mode; desktop notifications; tray icon with unread count. **Known limitation:** Zalo no longer exposes 1-1 chat history over
 HTTP, so 1-1 history starts from your first login in Nhắn.
 
-**Install:** download from [Releases](../../releases/latest) and verify with `SHA256SUMS`. The installers are
-**not code-signed**: on Windows choose *More info → Run anyway* in SmartScreen; on macOS right-click → *Open*, or
-run `xattr -dr com.apple.quarantine /Applications/Nhắn.app`; on Linux `chmod +x` the AppImage or install the `.deb`
-(needs WebKitGTK 4.1 and a Secret Service provider such as GNOME Keyring).
+**Download:** get the latest build from the [download page](https://nguyenvoanhduy.github.io/projects/download/) or
+[GitHub Releases](https://github.com/nguyenvoanhduy/nhan/releases/latest): Windows `Nhan_<ver>_x64-setup.exe`
+(recommended) or `.msi`; macOS `Nhan_<ver>_aarch64.dmg` (Apple Silicon only for now); Linux `.AppImage` or `.deb`
+(needs WebKitGTK 4.1 and a Secret Service provider such as GNOME Keyring). Verify with `SHA256SUMS`
+(`Get-FileHash -Algorithm SHA256 <file>` on Windows, `shasum -a 256 <file>` on macOS/Linux). The installers are
+**not code-signed** yet: on Windows choose *More info → Run anyway* in SmartScreen; on macOS right-click → *Open*, or
+run `xattr -dr com.apple.quarantine /Applications/Nhan.app`; on Linux `chmod +x` the AppImage.
 
 **Build from source:** Rust stable + `cargo binstall dioxus-cli@0.7.12`, then `cd crates/app && dx serve --platform desktop`
 (or `dx serve --platform web` for the UI with fake data). See [CONTRIBUTING.md](CONTRIBUTING.md).

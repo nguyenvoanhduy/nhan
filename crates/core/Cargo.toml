@@ -4,6 +4,8 @@ description = "Logic ứng dụng Nhắn: phiên đăng nhập, đồng bộ, ca
 edition.workspace = true
 version.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 
 [lib]
 name = "nhan_core"
