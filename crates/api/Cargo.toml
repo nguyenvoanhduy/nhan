@@ -15,7 +15,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 hex = "0.4.3"
 keyring = { version = "3", features = ["windows-native", "apple-native", "sync-secret-service", "crypto-rust"] }
 nhan-core = { path = "../core" }
-rand = "0.9"
+rand = "0.10"
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 shared.workspace = true
