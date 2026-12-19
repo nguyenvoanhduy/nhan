@@ -127,6 +127,11 @@ Get-FileHash -Algorithm SHA256 .\<tên-bộ-cài>.exe
 - **Thông báo hệ thống** khi có tin mới (tuỳ chọn ẩn nội dung).
 - **Khay hệ thống** (đóng cửa sổ = ẩn xuống khay) + **số tin chưa đọc** trên tiêu đề cửa sổ.
 
+**API cục bộ cho bot** (tắt mặc định)
+- Bot chạy trên cùng máy dùng chung phiên của Nhắn qua HTTP + WebSocket ở `127.0.0.1`, thay vì tự đăng nhập
+  rồi giành kết nối Web với Nhắn. Có token, chỉ gửi vào hội thoại đã có, tối đa 30 tin/phút, không lộ trò chuyện
+  ẩn. Xem [docs/api.md](docs/api.md).
+
 ### Giới hạn đã biết
 
 - **Lịch sử chat 1-1**: Zalo không còn API HTTP lấy lịch sử 1-1, nên Nhắn chỉ có các tin nhận/gửi **kể từ lần đăng
@@ -176,6 +181,7 @@ Muốn đóng góp? Xem [CONTRIBUTING.md](CONTRIBUTING.md).
 | `crates/zproto` | Giao thức Zalo (đăng nhập QR, mã hoá, HTTP API, WebSocket), port từ zca-js |
 | `crates/core` | `nhan-core`: phiên đăng nhập (keyring), cache SQLite + tìm kiếm FTS5, đồng bộ, sự kiện, giới hạn tốc độ gửi |
 | `crates/shared` | Mô hình dữ liệu dùng chung |
+| `crates/api` | `nhan-api`: API cục bộ (127.0.0.1) cho bot — HTTP + WebSocket, token trong keyring |
 | `crates/app` | Giao diện Dioxus (desktop; bản web chỉ để phát triển UI với dữ liệu giả) |
 | `e2e/` | Playwright chụp ảnh giao diện bản web + dữ liệu giả |
 | `tools/vectors/` | Sinh test vector mã hoá từ zca-js để đối chiếu |
@@ -219,7 +225,8 @@ history with diacritic-insensitive full-text search; images/files (file picker, 
 area to send immediately, drop on the composer to attach — and paste); albums with captions, video and voice
 messages; stickers; image lightbox and offline image cache; polls, contact cards, locations, reminders; rich text
 (bold/italic/colors/lists), important/urgent and self-destructing messages; archive, hidden chats (PIN),
-auto-delete, timed mute, mark unread, labels; quick messages and link previews; contacts A–Z, friend requests,
+auto-delete, timed mute, mark unread, labels; quick messages and link previews; an opt-in local bot API
+(HTTP + WebSocket on 127.0.0.1, token-protected, rate-limited — see `docs/api.md`); contacts A–Z, friend requests,
 find by phone number, profiles (alias, block); create/manage groups with owner/deputy roles, group board and pinned
 bar, invite links; in-chat search; settings with dark mode; desktop notifications; tray icon with unread count.
 **Privacy:** Nhắn talks only to Zalo's servers, plus an optional once-a-day update check against `api.github.com`

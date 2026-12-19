@@ -335,6 +335,8 @@ fn settings_roundtrip_survives_wipe_and_reopen() {
             enter_to_send: false,
             check_updates: false,
             skipped_update: Some("0.2.0".into()),
+            api_enabled: true,
+            api_port: 18_000,
         };
         core.save_settings(&s).unwrap();
         assert_eq!(core.settings().unwrap(), s);

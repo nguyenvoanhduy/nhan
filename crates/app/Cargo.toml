@@ -22,6 +22,8 @@ futures-channel = "0.3"
 futures-util = "0.3"
 # Chỉ bản desktop (dữ liệu thật):
 nhan-core = { path = "../core", optional = true }
+# API cục bộ cho bot (bật trong Cài đặt; chỉ desktop).
+nhan-api = { path = "../api", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"], optional = true }
 # Thông báo hệ thống cho tin mới (chỉ desktop).
 notify-rust = { version = "4.11", optional = true }
@@ -43,6 +45,7 @@ web = ["dioxus/web"]
 desktop = [
   "dioxus/desktop",
   "dep:nhan-core",
+  "dep:nhan-api",
   "dep:tokio",
   "dep:notify-rust",
   "dep:windows-registry",

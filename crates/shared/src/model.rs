@@ -249,7 +249,14 @@ pub struct Settings {
     pub check_updates: bool,
     /// Phiên bản người dùng đã bấm "Bỏ qua" (không nhắc lại bản này).
     pub skipped_update: Option<String>,
+    /// Bật API cục bộ (127.0.0.1) cho bot trên cùng máy (`nhan-api`, mặc định tắt).
+    pub api_enabled: bool,
+    /// Cổng của API cục bộ.
+    pub api_port: u16,
 }
+
+/// Cổng mặc định của API cục bộ (trùng `nhan_api::DEFAULT_PORT`).
+pub const DEFAULT_API_PORT: u16 = 17_890;
 
 impl Default for Settings {
     fn default() -> Self {
@@ -261,6 +268,8 @@ impl Default for Settings {
             enter_to_send: true,
             check_updates: true,
             skipped_update: None,
+            api_enabled: false,
+            api_port: DEFAULT_API_PORT,
         }
     }
 }

@@ -34,5 +34,7 @@ Kế hoạch & checklist: `PLAN.md` — luôn làm mục chưa tick đầu tiên
 - `zproto`: chỉ giao thức + kiểu thô của Zalo (serde). Không phụ thuộc `shared`/UI.
 - `nhan-core`: mapping `zproto` → `shared::model`, SQLite (`rusqlite` bundled), keyring, EventBus.
 - `app`: chỉ nói chuyện với `nhan-core` qua trait `Backend`; bản web dùng `MockBackend`.
+- `nhan-api` (`crates/api`): API cục bộ cho bot, chỉ gọi `Core`. Chỉ nghe 127.0.0.1 + token; KHÔNG thêm lệnh gửi
+  tới người lạ, gửi hàng loạt, kết bạn, quét thành viên; luôn lọc trò chuyện ẩn. Tài liệu: `docs/api.md`.
 - Mã hoá trong `zproto` phải có test so khớp vector sinh từ zca-js (`tools/vectors`).
 - Lỗi: `thiserror` trong lib, `anyhow` chỉ ở app/binary. Commit: Conventional Commits; tick checkbox PLAN.md khi xong.

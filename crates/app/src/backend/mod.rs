@@ -52,6 +52,17 @@ pub enum QrError {
     Other(String),
 }
 
+/// Trạng thái API cục bộ cho bot (`nhan-api`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ApiStatus {
+    /// Bản này có API không (bản web dữ liệu giả cũng giả lập được).
+    pub supported: bool,
+    /// Địa chỉ đang nghe, vd `http://127.0.0.1:17890` (`None` = đang tắt).
+    pub address: Option<String>,
+    /// Lỗi khi bật (vd cổng đã bị chiếm).
+    pub error: Option<String>,
+}
+
 /// Con trỏ phân trang tin nhắn (cuộn ngược): lấy các tin trước tin này.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cursor {
@@ -238,6 +249,25 @@ pub trait Backend {
     /// Hỏi GitHub bản Nhắn mới nhất (không cần đăng nhập). `Ok(None)` = đang dùng bản mới nhất.
     fn check_update(&self) -> BoxFut<'_, BResult<Option<UpdateInfo>>> {
         Box::pin(async { Ok(None) })
+    }
+
+    // ---------------------------------------------------------------- API cục bộ cho bot
+
+    fn api_status(&self) -> ApiStatus {
+        ApiStatus::default()
+    }
+    /// Bật/tắt API cục bộ ở `port` (lưu vào cài đặt) rồi trả trạng thái mới.
+    fn configure_api(&self, enabled: bool, port: u16) -> BoxFut<'_, BResult<ApiStatus>> {
+        let _ = (enabled, port);
+        Box::pin(async { Err("bản này không có API cục bộ".into()) })
+    }
+    /// Token hiện tại (tạo nếu chưa có).
+    fn api_token(&self) -> BResult<String> {
+        Err("bản này không có API cục bộ".into())
+    }
+    /// Đổi token (bot cũ mất quyền); khởi động lại API nếu đang bật.
+    fn regenerate_api_token(&self) -> BoxFut<'_, BResult<ApiStatus>> {
+        Box::pin(async { Err("bản này không có API cục bộ".into()) })
     }
 
     // ---------------------------------------------------------------- media (Phase 5)

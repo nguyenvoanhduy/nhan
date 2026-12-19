@@ -16,6 +16,7 @@
 
 use std::future::Future;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use futures_channel::mpsc::{self, UnboundedReceiver};
 use futures_channel::oneshot;
@@ -35,7 +36,7 @@ use tokio::runtime::{Handle, Runtime};
 use tokio::sync::broadcast::error::RecvError;
 use tokio::task::AbortHandle;
 
-use super::{AppEvent, BResult, Backend, BoxFut, Cursor, QrError, QrStatus};
+use super::{ApiStatus, AppEvent, BResult, Backend, BoxFut, Cursor, QrError, QrStatus};
 
 /// Biến môi trường: thư mục dữ liệu thay cho mặc định (dùng khi phát triển).
 pub const ENV_DATA_DIR: &str = "NHAN_DATA_DIR";
@@ -75,6 +76,85 @@ impl Drop for Engine {
 pub struct RealBackend {
     /// `Err` = không mở được dữ liệu; `restore()` sẽ trả lỗi này để UI hiển thị.
     engine: Result<Engine, String>,
+    /// Keyring service của phiên (token API lưu cùng service).
+    service: String,
+    api: Arc<LocalApi>,
+}
+
+/// API cục bộ cho bot (`nhan-api`): máy chủ đang chạy + trạng thái để UI đọc.
+#[derive(Default)]
+struct LocalApi {
+    server: tokio::sync::Mutex<Option<nhan_api::ApiServer>>,
+    status: Mutex<ApiStatus>,
+}
+
+impl LocalApi {
+    fn status(&self) -> ApiStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Dừng máy chủ cũ (nếu có), rồi bật lại ở `port` nếu `enabled`.
+    async fn apply(
+        &self,
+        core: Core,
+        service: &str,
+        enabled: bool,
+        port: u16,
+        new_token: bool,
+    ) -> BResult<ApiStatus> {
+        let mut server = self.server.lock().await;
+        if let Some(old) = server.take() {
+            old.stop().await;
+        }
+        let token = if new_token {
+            Some(nhan_api::token::regenerate(service))
+        } else if enabled {
+            Some(nhan_api::token::load_or_create(service))
+        } else {
+            None
+        };
+        let token = match token.transpose() {
+            Ok(t) => t,
+            Err(e) => {
+                let st = self.set(None, Some(capitalize(&e.to_string())));
+                return Err(st.error.unwrap_or_default());
+            }
+        };
+        let st = match (enabled, token) {
+            (true, Some(token)) => match nhan_api::ApiServer::start(core, port, token).await {
+                Ok(s) => {
+                    let addr = format!("http://{}", s.addr());
+                    *server = Some(s);
+                    self.set(Some(addr), None)
+                }
+                Err(e) => self.set(None, Some(api_error(&e))),
+            },
+            _ => self.set(None, None),
+        };
+        Ok(st)
+    }
+
+    fn set(&self, address: Option<String>, error: Option<String>) -> ApiStatus {
+        let st = ApiStatus {
+            supported: true,
+            address,
+            error,
+        };
+        *self.status.lock().unwrap_or_else(|e| e.into_inner()) = st.clone();
+        st
+    }
+}
+
+fn api_error(e: &nhan_api::Error) -> String {
+    match e {
+        nhan_api::Error::Bind { port, .. } => format!(
+            "Không mở được cổng {port} — có thể một chương trình khác đang dùng. Hãy chọn cổng khác."
+        ),
+        nhan_api::Error::Keyring(m) => format!("Không dùng được kho khoá của hệ điều hành ({m})."),
+    }
 }
 
 impl Default for RealBackend {
@@ -95,13 +175,15 @@ impl RealBackend {
                     .unwrap_or_else(|| DEFAULT_KEYRING_SERVICE.to_owned());
                 Self::with_data_dir(Path::new(&dir), &service)
             }
-            None => Self::build(|| Core::open_default().map_err(|e| open_error(&e))),
+            None => Self::build(DEFAULT_KEYRING_SERVICE, || {
+                Core::open_default().map_err(|e| open_error(&e))
+            }),
         }
     }
 
     /// Dữ liệu ở `dir`, phiên lưu với keyring service `service` (phát triển / chế độ portable).
     pub fn with_data_dir(dir: &Path, service: &str) -> Self {
-        Self::build(|| {
+        Self::build(service, || {
             let paths = AppPaths::at(dir);
             paths.ensure().map_err(|e| open_error(&e))?;
             let store = Store::open(&paths.db_path).map_err(|e| open_error(&e))?;
@@ -115,7 +197,7 @@ impl RealBackend {
         })
     }
 
-    fn build(open_core: impl FnOnce() -> Result<Core, String>) -> Self {
+    fn build(service: &str, open_core: impl FnOnce() -> Result<Core, String>) -> Self {
         let engine = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("nhan-core")
@@ -140,7 +222,33 @@ impl RealBackend {
                     }
                 }
             });
-        Self { engine }
+        let this = Self {
+            engine,
+            service: service.to_owned(),
+            api: Arc::new(LocalApi::default()),
+        };
+        this.start_api_if_enabled();
+        this
+    }
+
+    /// Lúc mở app: bật API cục bộ nếu cài đặt đang bật.
+    fn start_api_if_enabled(&self) {
+        let Ok(engine) = &self.engine else {
+            return;
+        };
+        let Ok(settings) = engine.core.settings() else {
+            return;
+        };
+        if !settings.api_enabled {
+            self.api.set(None, None);
+            return;
+        }
+        let (api, core, service) = (self.api.clone(), engine.core.clone(), self.service.clone());
+        engine.handle().spawn(async move {
+            let _ = api
+                .apply(core, &service, true, settings.api_port, false)
+                .await;
+        });
     }
 
     /// Lỗi mở dữ liệu (nếu có).
@@ -658,6 +766,36 @@ impl Backend for RealBackend {
             nhan_core::update::check_latest(env!("CARGO_PKG_VERSION"))
                 .await
                 .map_err(|e| capitalize(&e.to_string()))
+        })
+    }
+
+    // ---------------------------------------------------------------- API cục bộ
+
+    fn api_status(&self) -> ApiStatus {
+        self.api.status()
+    }
+
+    fn configure_api(&self, enabled: bool, port: u16) -> BoxFut<'_, BResult<ApiStatus>> {
+        let (api, service) = (self.api.clone(), self.service.clone());
+        self.run(move |core| async move {
+            let mut settings = core.settings().map_err(|e| friendly(&e))?;
+            settings.api_enabled = enabled;
+            settings.api_port = port;
+            core.save_settings(&settings).map_err(|e| friendly(&e))?;
+            api.apply(core, &service, enabled, port, false).await
+        })
+    }
+
+    fn api_token(&self) -> BResult<String> {
+        nhan_api::token::load_or_create(&self.service).map_err(|e| api_error(&e))
+    }
+
+    fn regenerate_api_token(&self) -> BoxFut<'_, BResult<ApiStatus>> {
+        let (api, service) = (self.api.clone(), self.service.clone());
+        self.run(move |core| async move {
+            let s = core.settings().map_err(|e| friendly(&e))?;
+            api.apply(core, &service, s.api_enabled, s.api_port, true)
+                .await
         })
     }
 

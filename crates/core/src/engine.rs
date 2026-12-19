@@ -994,7 +994,8 @@ impl Core {
         }
     }
 
-    fn is_online(&self) -> bool {
+    /// Kênh realtime đang kết nối.
+    pub fn is_online(&self) -> bool {
         self.inner.online.load(Ordering::Relaxed)
     }
 

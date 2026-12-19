@@ -64,7 +64,9 @@ use shared::model::{
 };
 
 use self::data::{ME, ME_NAME, ProfileExtra, Thread};
-use super::{AppEvent, BResult, Backend, BoxFut, ConnectionState, Cursor, QrError, QrStatus};
+use super::{
+    ApiStatus, AppEvent, BResult, Backend, BoxFut, ConnectionState, Cursor, QrError, QrStatus,
+};
 use crate::util::{data_url, fold, guess_mime, image_size, now, sleep};
 
 const SESSION_KEY: &str = "nhan.mock.session";
@@ -117,6 +119,8 @@ struct Inner {
     saved_names: RefCell<Vec<String>>,
     // ---- Phase 6.7
     p67: RefCell<convtools::State>,
+    /// API cục bộ giả lập: token hiện tại (bản web không mở cổng thật).
+    api_token: RefCell<String>,
 }
 
 impl Default for MockBackend {
@@ -166,6 +170,7 @@ impl MockBackend {
             cached_media: RefCell::new(HashSet::new()),
             saved_names: RefCell::new(Vec::new()),
             p67: RefCell::new(convtools::state(now())),
+            api_token: RefCell::new(fake_api_token(1)),
         });
         // Tên gợi nhớ có sẵn → đổi tên hiển thị khắp nơi.
         for id in aliased {
@@ -1335,6 +1340,52 @@ impl Backend for MockBackend {
         })
     }
 
+    fn api_status(&self) -> ApiStatus {
+        let s = self.inner.settings.borrow();
+        ApiStatus {
+            supported: true,
+            address: s
+                .api_enabled
+                .then(|| format!("http://127.0.0.1:{}", s.api_port)),
+            error: None,
+        }
+    }
+
+    fn configure_api(&self, enabled: bool, port: u16) -> BoxFut<'_, BResult<ApiStatus>> {
+        Box::pin(async move {
+            sleep(300).await;
+            // Cờ dev: cổng 1 giả lập "cổng đã bị chiếm".
+            if enabled && port == 1 {
+                return Ok(ApiStatus {
+                    supported: true,
+                    address: None,
+                    error: Some("Không mở được cổng 1 — có thể một chương trình khác đang dùng. Hãy chọn cổng khác.".into()),
+                });
+            }
+            {
+                let mut s = self.inner.settings.borrow_mut();
+                s.api_enabled = enabled;
+                s.api_port = port;
+            }
+            self.inner.persist_settings();
+            Ok(self.api_status())
+        })
+    }
+
+    fn api_token(&self) -> BResult<String> {
+        Ok(self.inner.api_token.borrow().clone())
+    }
+
+    fn regenerate_api_token(&self) -> BoxFut<'_, BResult<ApiStatus>> {
+        Box::pin(async move {
+            sleep(200).await;
+            // +1000: không trùng hạt giống của token ban đầu (1).
+            let n = self.inner.next() + 1_000;
+            *self.inner.api_token.borrow_mut() = fake_api_token(n);
+            Ok(self.api_status())
+        })
+    }
+
     fn check_update(&self) -> BoxFut<'_, BResult<Option<UpdateInfo>>> {
         // Giả lập: luôn có bản 0.2.0 để xem được giao diện báo bản mới.
         Box::pin(async move {
@@ -1891,7 +1942,21 @@ fn parse_settings(raw: &str) -> Option<Settings> {
         enter_to_send: f[3],
         check_updates: f.get(4).copied().unwrap_or(true),
         skipped_update: skipped,
+        ..Settings::default()
     })
+}
+
+/// Token giả (định dạng giống token thật: `nhan_` + 64 ký tự hex).
+fn fake_api_token(seed: u64) -> String {
+    let mut x = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut hex = String::with_capacity(64);
+    while hex.len() < 64 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        hex.push_str(&format!("{x:016x}"));
+    }
+    format!("nhan_{}", &hex[..64])
 }
 
 /// Nội dung tin cho một tệp gửi đi: ảnh jpg/png/webp → `Image` (xem bằng `data:` URL), còn lại

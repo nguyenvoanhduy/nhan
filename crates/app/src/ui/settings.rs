@@ -27,17 +27,19 @@ enum Section {
     Quick,
     Hidden,
     Data,
+    Api,
     Account,
     About,
 }
 
-const SECTIONS: [(Section, &str, I); 8] = [
+const SECTIONS: [(Section, &str, I); 9] = [
     (Section::Theme, "Giao diện", I::Sun),
     (Section::Notify, "Thông báo", I::Bell),
     (Section::Compose, "Soạn tin", I::Keyboard),
     (Section::Quick, "Tin nhắn nhanh", I::Zap),
     (Section::Hidden, "Trò chuyện ẩn", I::EyeOff),
     (Section::Data, "Dữ liệu", I::HardDrive),
+    (Section::Api, "API cho bot", I::Code),
     (Section::Account, "Tài khoản", I::Contacts),
     (Section::About, "Giới thiệu", I::Info),
 ];
@@ -82,6 +84,7 @@ pub fn SettingsPage() -> Element {
                 QuickSection {}
                 HiddenSection {}
                 DataSection {}
+                ApiSection {}
                 AccountSection {}
                 AboutSection {}
                 div { class: "h-[30vh]" }
@@ -379,6 +382,216 @@ fn DataSection() -> Element {
                         Icon { name: I::Trash, size: 16 }
                     }
                     "Xoá bộ nhớ đệm"
+                }
+            }
+        }
+    }
+}
+
+/// Tài liệu API cục bộ (trên GitHub).
+const API_DOCS: &str = "https://github.com/nguyenvoanhduy/nhan/blob/main/docs/api.md";
+
+/// API cục bộ cho bot: bật/tắt, cổng, token (ẩn mặc định, chép được, đổi được).
+#[component]
+fn ApiSection() -> Element {
+    let backend = use_backend();
+    let ui = use_ui();
+    let mut status = use_signal({
+        let backend = backend.clone();
+        move || backend.api_status()
+    });
+    let mut busy = use_signal(|| false);
+    let mut show_token = use_signal(|| false);
+    let mut token = use_signal(|| None::<String>);
+    let saved_port = (ui.settings)().api_port;
+    let mut port_text = use_signal(move || saved_port.to_string());
+    let on = (ui.settings)().api_enabled;
+    if !status().supported {
+        return rsx! {};
+    }
+
+    let apply = {
+        let backend = backend.clone();
+        move |enabled: bool, port: u16| {
+            if *busy.peek() {
+                return;
+            }
+            busy.set(true);
+            let backend = backend.clone();
+            spawn(async move {
+                let res = backend.configure_api(enabled, port).await;
+                busy.set(false);
+                let mut settings = ui.settings;
+                settings.set(backend.settings());
+                match res {
+                    Ok(st) => {
+                        if st.error.is_none() {
+                            ui.notice(if st.address.is_some() {
+                                "Đã bật API cục bộ"
+                            } else {
+                                "Đã tắt API cục bộ"
+                            });
+                        }
+                        status.set(st);
+                    }
+                    Err(e) => ui.toast(format!("Không đổi được API: {e}")),
+                }
+            });
+        }
+    };
+    let parsed_port = port_text()
+        .trim()
+        .parse::<u16>()
+        .ok()
+        .filter(|p| *p >= 1024);
+    let toggle = {
+        let mut apply = apply.clone();
+        move |v: bool| apply(v, parsed_port.unwrap_or(saved_port))
+    };
+    let apply_port = {
+        let mut apply = apply.clone();
+        move |_| {
+            if let Some(p) = parsed_port {
+                apply(true, p);
+            }
+        }
+    };
+    let reveal = {
+        let backend = backend.clone();
+        move |_| {
+            if show_token() {
+                show_token.set(false);
+                return;
+            }
+            match backend.api_token() {
+                Ok(t) => {
+                    token.set(Some(t));
+                    show_token.set(true);
+                }
+                Err(e) => ui.toast(format!("Không đọc được token: {e}")),
+            }
+        }
+    };
+    let copy = {
+        let backend = backend.clone();
+        move |_| match backend.api_token() {
+            Ok(t) => {
+                crate::util::copy_text(&t);
+                ui.notice("Đã chép token");
+            }
+            Err(e) => ui.toast(format!("Không đọc được token: {e}")),
+        }
+    };
+    let regenerate = {
+        let backend = backend.clone();
+        move |_| {
+            if *busy.peek() {
+                return;
+            }
+            busy.set(true);
+            let backend = backend.clone();
+            spawn(async move {
+                let res = backend.regenerate_api_token().await;
+                busy.set(false);
+                match res {
+                    Ok(st) => {
+                        status.set(st);
+                        token.set(backend.api_token().ok());
+                        ui.notice("Đã tạo token mới — hãy cập nhật cho bot");
+                    }
+                    Err(e) => ui.toast(format!("Không tạo được token mới: {e}")),
+                }
+            });
+        }
+    };
+    let st = status();
+    let token_shown = if show_token() {
+        token().unwrap_or_default()
+    } else {
+        format!("nhan_{}", "•".repeat(24))
+    };
+    let field = "h-9 rounded-md border border-line bg-surface px-2.5 text-[14px] text-gray-900 outline-none focus:border-primary";
+    let link = "font-semibold text-primary hover:underline";
+    rsx! {
+        Card { section: Section::Api, title: "API cho bot", icon: I::Code,
+            div { "data-testid": "api-settings",
+                ToggleRow {
+                    title: "Bật API cục bộ",
+                    desc: "Cho bot chạy trên máy này dùng chung phiên đăng nhập của Nhắn, thay vì tự đăng nhập — Zalo chỉ cho một kết nối Web nên hai bên sẽ đá nhau. Chỉ nghe ở 127.0.0.1, máy khác không truy cập được.",
+                    on,
+                    disabled: busy(),
+                    onchange: toggle,
+                }
+                div { class: "flex flex-wrap items-center gap-3 border-b border-line py-3",
+                    div { class: "min-w-0 flex-1 text-[13px]", role: "status",
+                        if busy() {
+                            span { class: "flex items-center gap-1.5 text-gray-500",
+                                Icon { name: I::Spinner, size: 14 }
+                                "Đang áp dụng…"
+                            }
+                        } else if let Some(e) = st.error.clone() {
+                            span { class: "flex items-center gap-1.5 text-red-600 dark:text-red-400",
+                                Icon { name: I::Alert, size: 15 }
+                                "{e}"
+                            }
+                        } else if let Some(addr) = st.address.clone() {
+                            span { class: "flex flex-wrap items-center gap-1.5 text-gray-800",
+                                span { class: "h-2 w-2 rounded-full bg-green-500" }
+                                "Đang chạy ở"
+                                code { class: "rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[12.5px]", "{addr}" }
+                            }
+                        } else {
+                            span { class: "text-gray-500", "Đang tắt." }
+                        }
+                    }
+                    label { class: "flex items-center gap-2 text-[13px] text-gray-600",
+                        "Cổng"
+                        input {
+                            class: "{field} w-[92px] font-mono tabular-nums",
+                            inputmode: "numeric",
+                            maxlength: "5",
+                            aria_label: "Cổng của API",
+                            value: "{port_text}",
+                            oninput: move |e| port_text.set(e.value()),
+                        }
+                    }
+                    if on && parsed_port.is_some_and(|p| p != saved_port) {
+                        button { class: BTN_SECONDARY, disabled: busy(), onclick: apply_port, "Áp dụng" }
+                    }
+                }
+                if parsed_port.is_none() {
+                    div { class: "pt-2 text-[12.5px] text-red-600 dark:text-red-400", "Cổng phải là số từ 1024 đến 65535." }
+                }
+                div { class: "flex flex-col gap-2 border-b border-line py-3",
+                    div { class: "text-[14px] text-gray-900", "Token" }
+                    div { class: "flex flex-wrap items-center gap-2",
+                        code {
+                            class: "min-w-0 flex-1 truncate rounded-md bg-gray-100 px-2.5 py-2 font-mono text-[12.5px] text-gray-800 select-all",
+                            "data-testid": "api-token",
+                            "{token_shown}"
+                        }
+                        button { class: BTN_SECONDARY, onclick: reveal,
+                            Icon { name: if show_token() { I::EyeOff } else { I::Eye }, size: 16 }
+                            if show_token() { "Ẩn" } else { "Hiện" }
+                        }
+                        button { class: BTN_SECONDARY, onclick: copy,
+                            Icon { name: I::Copy, size: 16 }
+                            "Chép"
+                        }
+                        button { class: BTN_SECONDARY, disabled: busy(), onclick: regenerate,
+                            Icon { name: I::Refresh, size: 16 }
+                            "Tạo mới"
+                        }
+                    }
+                    div { class: "text-[12.5px] leading-snug text-gray-500",
+                        "Bot gửi kèm "
+                        code { class: "font-mono", "Authorization: Bearer <token>" }
+                        ". Token lưu trong kho khoá của hệ điều hành; đừng đưa cho người khác."
+                    }
+                }
+                div { class: "py-3 text-[12.5px] leading-relaxed text-gray-500",
+                    "Bot đọc tin mới qua WebSocket và trả lời qua HTTP. Để chống spam: chỉ gửi vào hội thoại đã có, tối đa 30 tin/phút, trò chuyện ẩn không lộ qua API. "
+                    ExtLink { href: API_DOCS.to_string(), class: link.to_string(), "Xem tài liệu API" }
                 }
             }
         }

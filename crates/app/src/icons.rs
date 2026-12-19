@@ -85,6 +85,7 @@ pub enum I {
     ArchiveRestore,
     Eye,
     EyeOff,
+    Code,
     MessageDot,
     List,
     ListOrdered,
@@ -482,6 +483,10 @@ pub fn Icon(
             path { d: "M20 8v11a2 2 0 0 1-2 2h-2" }
             path { d: "m9 15 3-3 3 3" }
             path { d: "M12 12v9" }
+        },
+        I::Code => rsx! {
+            polyline { points: "16 18 22 12 16 6" }
+            polyline { points: "8 6 2 12 8 18" }
         },
         I::Eye => rsx! {
             path { d: "M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" }

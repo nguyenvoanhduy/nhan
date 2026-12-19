@@ -43,6 +43,7 @@ giao diện quen thuộc, nhẹ, mã nguồn mở **MIT**. Không phải sản p
 | Chất lượng | `cargo fmt`, `cargo clippy -D warnings`, `cargo deny` (chặn GPL) | |
 | Đóng gói | `dx bundle --platform desktop` (NSIS/MSI, DMG, AppImage/deb) | |
 | CI/CD | GitHub Actions: lint + test 3 OS; tag `v*` → build & đăng GitHub Release | |
+| API cho bot | `axum` (HTTP + WebSocket, chỉ 127.0.0.1) | Tắt mặc định, bật trong Cài đặt |
 
 ---
 
@@ -205,6 +206,13 @@ Theme Sáng/Tối/Theo hệ thống. Font: Be Vietnam Pro (OFL) đóng gói kèm
 - [x] README đầy đủ (ảnh chụp, cài đặt, cảnh báo rủi ro, disclaimer), CONTRIBUTING, SECURITY, issue templates
 - [ ] (Tuỳ chọn) tự cập nhật có kiểm tra SHA-256 + chữ ký Ed25519
   (kiểm tra bản mới + nút tải về đã có; tự tải & cài (SHA-256 + Ed25519) chưa làm — cần khoá ký)
+
+### Phase 7.5 — API cục bộ cho bot
+- [x] Crate `nhan-api` (axum): HTTP + WebSocket chỉ ở `127.0.0.1`, kiểm `Host`, chặn `Origin`, token 256 bit trong keyring
+- [x] Chỉ gửi vào hội thoại đã có, ≤ 30 tin/phút (chồng lên giới hạn của core), không lộ trò chuyện ẩn,
+  không có lệnh kết bạn / tạo nhóm / gửi hàng loạt
+- [x] Cài đặt → "API cho bot": bật/tắt, cổng, hiện/chép/đổi token; tài liệu + ví dụ Node/Python ở `docs/api.md`
+- Chưa có: gửi ảnh/tệp qua API; chế độ chạy không giao diện (`--headless`) cho server
 
 ### Phase 8 — Nghiên cứu (tuỳ chọn)
 - [ ] Gọi thoại/video — cần tự nghiên cứu giao thức (không có trong zca-js; KHÔNG tham khảo zalux-r)
